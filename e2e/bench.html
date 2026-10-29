@@ -1,0 +1,59 @@
+<!doctype html>
+<!--
+  Standalone MediaPipe speed probe, used by e2e/bench.mjs.
+  Copy this file and a full-body photo into a served dist/ as bench.html + person.jpg:
+
+      cp e2e/bench.html dist/bench.html
+      cp /tmp/person/Free_use_human_standing_simple.jpg dist/person.jpg
+      npx vite preview --port 4173 --strictPort --host 127.0.0.1
+      node e2e/bench.mjs
+
+  It measures raw model inference (CPU vs GPU) with the same self-hosted
+  wasm + model as the app, independent of the app's own code.
+-->
+<html>
+  <body>
+    <script type="module">
+      import {
+        FilesetResolver,
+        PoseLandmarker,
+      } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.0/vision_bundle.mjs";
+
+      try {
+        const delegate = new URLSearchParams(location.search).get("delegate") || "CPU";
+        const vision = await FilesetResolver.forVisionTasks("/wasm");
+        const lm = await PoseLandmarker.createFromOptions(vision, {
+          baseOptions: { modelAssetPath: "/models/pose_landmarker_lite.task", delegate },
+          runningMode: "IMAGE",
+          numPoses: 1,
+        });
+
+        const img = new Image();
+        img.src = "./person.jpg";
+        await img.decode();
+
+        const t0 = performance.now();
+        const first = lm.detect(img);
+        const firstMs = performance.now() - t0;
+
+        const times = [];
+        for (let i = 0; i < 5; i++) {
+          const t = performance.now();
+          lm.detect(img);
+          times.push(+(performance.now() - t).toFixed(1));
+        }
+
+        window.__bench = {
+          delegate,
+          firstMs: +firstMs.toFixed(1),
+          times,
+          mean: +(times.reduce((a, b) => a + b, 0) / times.length).toFixed(1),
+          landmarks: first.landmarks?.[0]?.length ?? 0,
+          imageSize: [img.naturalWidth, img.naturalHeight],
+        };
+      } catch (e) {
+        window.__bench = { error: String(e) };
+      }
+    </script>
+  </body>
+</html>

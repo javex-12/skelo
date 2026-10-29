@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Skelo · video → 3D character, in your browser</title>
+    <meta
+      name="description"
+      content="Skelo reads a person's movement from a video and retargets it onto a 3D character you load — entirely on device."
+    />
+    <meta name="theme-color" content="#0b0c10" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Skelo" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Skelo · video → 3D character" />
+    <meta
+      property="og:description"
+      content="Turn a video of someone moving into animation on a 3D character. Runs on your device — no upload, no account, no key. Installable, works offline."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true">◆</span>
+          <span class="name">Skelo</span>
+          <span class="tag">video → character</span>
+        </div>
+        <div class="topright">
+          <button type="button" class="btn small" id="installBtn" hidden>
+            ⤓ Install app
+          </button>
+          <div class="status" id="status" data-state="boot">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="statusText">loading pose model…</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="stage-wrap">
+          <div class="stage" id="stage">
+            <video id="video" playsinline muted></video>
+            <canvas id="overlay"></canvas>
+            <canvas id="scene3d"></canvas>
+
+            <div class="empty" id="empty">
+              <h1>Turn a video into a moving character</h1>
+              <p>
+                Drop a clip of one person walking (steady camera, plain frame) — or
+                use your camera. Skelo finds <strong>33 body points</strong>, cleans
+                them, and drives a 3D character with the result. Drop a
+                <strong>.glb</strong> to animate your own.
+              </p>
+              <div class="empty-actions">
+                <button type="button" class="btn primary" id="emptySample">
+                  ▶ Play the sample
+                </button>
+                <button type="button" class="btn" id="emptyPick">
+                  Choose a video
+                </button>
+                <button type="button" class="btn" id="emptyCam">Use camera</button>
+              </div>
+              <p class="empty-note">
+                The sample is real footage of someone walking on a beach —
+                <a href="https://commons.wikimedia.org/wiki/File:Walking_in_the_sands.webm"
+                  >CC BY 3.0</a
+                >. Nothing to install, nothing to sign up for.
+              </p>
+            </div>
+
+            <div class="viewswitch" id="viewswitch">
+              <button type="button" class="seg active" id="viewTrace">Trace</button>
+              <button type="button" class="seg" id="viewChar">Character</button>
+            </div>
+
+            <div class="recbadge" id="recBadge" hidden>
+              <span class="recdot" aria-hidden="true"></span>
+              <span id="recBadgeText">recording take</span>
+            </div>
+          </div>
+          <p class="privacy">
+            Runs entirely on your device — no upload, no server, no key.
+          </p>
+          <p class="privacy install-hint" id="installHint" hidden></p>
+        </section>
+
+        <aside class="panel">
+          <section class="card">
+            <h2>View</h2>
+            <p class="hint">
+              <strong>Trace</strong> draws the 33 points over the video.
+              <strong>Character</strong> retargets that motion onto a rigged
+              humanoid, smoothed with a One Euro Filter.
+            </p>
+          </section>
+
+          <section class="card">
+            <h2>Source</h2>
+            <button type="button" class="btn block" id="sampleBtn" disabled>
+              ▶ Play the sample clip
+            </button>
+            <label class="file">
+              <input type="file" id="file" accept="video/*" disabled />
+              <span>Choose video…</span>
+            </label>
+            <button type="button" class="btn block" id="cam" disabled>
+              Use camera
+            </button>
+          </section>
+
+          <section class="card" id="characterCard">
+            <h2>Character</h2>
+            <div class="charbox" id="charInfo" data-state="mannequin">
+              <span class="charname" id="charName">Built-in mannequin</span>
+              <span class="chardetail" id="charDetail">16/16 bones · built in code</span>
+            </div>
+            <label class="file">
+              <input type="file" id="charFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
+              <span>Load a .glb character…</span>
+            </label>
+            <button type="button" class="btn block" id="charReset" hidden>
+              Back to the mannequin
+            </button>
+            <p class="hint">
+              Any rigged humanoid: Mixamo, Ready Player Me, VRM, Unreal. Bones are
+              matched by name, then the model is turned to face you, scaled to
+              human height and stood on the floor.
+            </p>
+          </section>
+
+          <section class="card" id="takeCard">
+            <h2>Take it with you</h2>
+            <button type="button" class="btn block" id="recBtn" disabled>
+              ● Record take
+            </button>
+            <button type="button" class="btn block" id="glbBtn" disabled>
+              Export animated .glb
+            </button>
+            <button type="button" class="btn block" id="vidBtn" disabled>
+              Export .webm video
+            </button>
+            <p class="hint" id="takeNote">
+              Record the motion, then export the character and its animation as one
+              .glb — it opens already animated in Blender or any glTF viewer.
+            </p>
+          </section>
+
+          <section class="card" id="overlayCard">
+            <h2>Overlay (trace)</h2>
+            <label class="check"
+              ><input type="checkbox" id="optSkeleton" checked /> Skeleton</label
+            >
+            <label class="check"
+              ><input type="checkbox" id="optPoints" checked /> Joint points</label
+            >
+            <label class="check"
+              ><input type="checkbox" id="optFace" /> Face points</label
+            >
+          </section>
+
+          <section class="card">
+            <h2>Readout</h2>
+            <dl class="stats">
+              <div><dt>Poses</dt><dd id="statPoses">0</dd></div>
+              <div><dt>Tracked</dt><dd id="statTracked">0</dd></div>
+              <div><dt>Inference</dt><dd id="statInfer">—</dd></div>
+              <div><dt>Detect fps</dt><dd id="statFps">—</dd></div>
+              <div><dt>Take</dt><dd id="statTake">—</dd></div>
+            </dl>
+            <div class="legend" aria-hidden="true">
+              <span><i style="background: hsl(130 90% 58%)"></i>confident</span>
+              <span><i style="background: hsl(65 90% 58%)"></i>shaky</span>
+              <span><i style="background: hsl(0 90% 58%)"></i>lost / hidden</span>
+            </div>
+          </section>
+
+          <p class="note">
+            Colour shows tracking confidence. Red or ring-shaped joints mean the model
+            is guessing — that is the occlusion risk in the brief, made visible.
+          </p>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

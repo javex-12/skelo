@@ -1,0 +1,792 @@
+import {
+  FilesetResolver,
+  PoseLandmarker,
+  type NormalizedLandmark,
+  type PoseLandmarkerOptions,
+} from "@mediapipe/tasks-vision";
+import * as THREE from "three";
+import { drawPoses, type Connection } from "./draw";
+import { loadCharacter, type LoadedCharacter } from "./mocap/character";
+import { CanvasRecorder, downloadBlob, exportGlb, timestampedName, type RecordedMotion } from "./mocap/export";
+import { Mocap } from "./mocap/mocap";
+import { Scene3D } from "./mocap/scene";
+import { dir } from "./mocap/pose";
+import { BONE_SLOTS, SLOTS, type BoneSlot } from "./mocap/skeleton";
+import "./style.css";
+
+/* ------------------------------------------------------------------ *
+ * Skelo
+ *
+ *   Trace:     find the body in the video and draw the skeleton.
+ *   Character: clean the points, turn them into angles, and move a rigged
+ *              humanoid — the built-in mannequin, or a .glb you load.
+ *   Take:      record the motion, export an animated .glb or a video.
+ * ------------------------------------------------------------------ */
+
+const WASM_ROOT = `${import.meta.env.BASE_URL}wasm`;
+const MODEL_PATH = `${import.meta.env.BASE_URL}models/pose_landmarker_lite.task`;
+/** Real footage, shipped with the app: someone walking on a beach (CC BY 3.0). */
+const SAMPLE_CLIP = `${import.meta.env.BASE_URL}samples/walk.mp4`;
+const MAX_POSES = 2;
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`missing element #${id}`);
+  return el as T;
+};
+
+const video = $<HTMLVideoElement>("video");
+const overlay = $<HTMLCanvasElement>("overlay");
+const scene3d = $<HTMLCanvasElement>("scene3d");
+const stage = $<HTMLElement>("stage");
+const emptyEl = $<HTMLElement>("empty");
+const statusText = $<HTMLElement>("statusText");
+const statusEl = $<HTMLElement>("status");
+const fileInput = $<HTMLInputElement>("file");
+const camBtn = $<HTMLButtonElement>("cam");
+const emptyPick = $<HTMLButtonElement>("emptyPick");
+const emptyCam = $<HTMLButtonElement>("emptyCam");
+const viewTrace = $<HTMLButtonElement>("viewTrace");
+const viewChar = $<HTMLButtonElement>("viewChar");
+const overlayCard = $<HTMLElement>("overlayCard");
+const optSkeleton = $<HTMLInputElement>("optSkeleton");
+const optPoints = $<HTMLInputElement>("optPoints");
+const optFace = $<HTMLInputElement>("optFace");
+const statPoses = $<HTMLElement>("statPoses");
+const statTracked = $<HTMLElement>("statTracked");
+const statInfer = $<HTMLElement>("statInfer");
+const statFps = $<HTMLElement>("statFps");
+const statTake = $<HTMLElement>("statTake");
+const charFile = $<HTMLInputElement>("charFile");
+const charInfo = $<HTMLElement>("charInfo");
+const charName = $<HTMLElement>("charName");
+const charDetail = $<HTMLElement>("charDetail");
+const charReset = $<HTMLButtonElement>("charReset");
+const recBtn = $<HTMLButtonElement>("recBtn");
+const glbBtn = $<HTMLButtonElement>("glbBtn");
+const vidBtn = $<HTMLButtonElement>("vidBtn");
+const takeNote = $<HTMLElement>("takeNote");
+const recBadge = $<HTMLElement>("recBadge");
+const recBadgeText = $<HTMLElement>("recBadgeText");
+const sampleBtn = $<HTMLButtonElement>("sampleBtn");
+const emptySample = $<HTMLButtonElement>("emptySample");
+const installBtn = $<HTMLButtonElement>("installBtn");
+const installHint = $<HTMLElement>("installHint");
+
+let landmarker: PoseLandmarker | null = null;
+let connections: Connection[] = [];
+let rafId = 0;
+
+let scene: Scene3D | null = null;
+let mocap: Mocap | null = null;
+let mode: "trace" | "character" = "trace";
+
+let cameraStream: MediaStream | null = null;
+let objectUrl: string | null = null;
+let hasSource = false;
+let aspect = 1;
+
+let character: LoadedCharacter | null = null;
+let characterUrl: string | null = null;
+let take: RecordedMotion | null = null;
+const canvasRecorder = new CanvasRecorder();
+
+let lastVideoTime = -1;
+let lastSourceTime = -1;
+let lastPoses: NormalizedLandmark[][] = [];
+let inferMs = 0;
+let processedFrames = 0;
+let detectFps = 0;
+let procFrames = 0;
+let fpsWindowStart = performance.now();
+
+/* ----------------------------- boot ------------------------------ */
+
+void init();
+
+async function init(): Promise<void> {
+  setStatus("boot", "loading pose model…");
+  try {
+    const fileset = await FilesetResolver.forVisionTasks(WASM_ROOT);
+    landmarker = await createLandmarker(fileset);
+    connections = PoseLandmarker.POSE_CONNECTIONS;
+
+    try {
+      scene = new Scene3D(scene3d);
+      mocap = new Mocap(scene);
+      setMode("trace");
+      recBtn.disabled = false;
+      vidBtn.disabled = !CanvasRecorder.supported(scene3d);
+      if (!CanvasRecorder.supported(scene3d)) vidBtn.title = "this browser cannot record canvas video";
+    } catch (glErr) {
+      console.warn("3D view unavailable:", glErr);
+      viewChar.disabled = true;
+    }
+
+    fileInput.disabled = false;
+    camBtn.disabled = false;
+    sampleBtn.disabled = false;
+    setStatus("ok", `model ready · ${activeDelegate} · on-device`);
+
+    // ?character=<url> deep-links a model, which is also how the end-to-end
+    // tests load one without poking at a file dialog.
+    const linked = new URLSearchParams(location.search).get("character");
+    if (linked) void loadCharacterUrl(linked, prettyName(linked));
+
+    // ?sample=1 is the same one-click demo the button runs, for the tests and
+    // for linking someone straight into a working example.
+    if (new URLSearchParams(location.search).get("sample") === "1") void loadSample();
+
+    window.skelo = inspect;
+    predict();
+    warmOfflineCache();
+  } catch (err) {
+    console.error(err);
+    setStatus("error", "model failed — " + message(err));
+  }
+}
+
+/* --------------------------- test handle -------------------------- */
+
+/**
+ * A read-only view of the running pipeline. The end-to-end tests use it to
+ * check the character actually tracks the video's joints; it is equally handy
+ * from devtools. Nothing here mutates anything.
+ */
+export interface SkeloHandle {
+  state(): {
+    mode: string;
+    delegate: string;
+    character: string | null;
+    bones: number;
+    poses: number;
+    /** Poses processed since load, so a test can wait for a fresh one. */
+    frames: number;
+    /** Where the source video is, in seconds. A two-second clip loops, so a
+     *  test that wants to see the person move has to look at this. */
+    videoTime: number;
+    /** Height the character occupies in the scene, in metres. */
+    height: number | null;
+    take: { seconds: number; bones: number } | null;
+    recording: boolean;
+  };
+  slots(): readonly BoneSlot[];
+  /** Scene-space direction the bone was last aimed at. */
+  direction(slot: BoneSlot): [number, number, number] | null;
+  /** Scene-space direction the video's joints asked for. */
+  aim(slot: BoneSlot): [number, number, number] | null;
+}
+
+declare global {
+  interface Window {
+    skelo?: SkeloHandle;
+  }
+}
+
+const inspect: SkeloHandle = {
+  state: () => ({
+    mode,
+    delegate: activeDelegate,
+    character: character?.name ?? null,
+    bones: Object.keys(mocap?.target.bones ?? {}).length,
+    poses: Number(statPoses.textContent || 0),
+    frames: processedFrames,
+    videoTime: Number(video.currentTime.toFixed(3)),
+    height: scene ? new THREE.Box3().setFromObject(mocap!.target.root).getSize(new THREE.Vector3()).y : null,
+    take: take ? { seconds: take.duration, bones: take.bones } : null,
+    recording: Boolean(mocap?.recorder.active),
+  }),
+  slots: () => (mocap ? Object.keys(mocap.target.bones) as BoneSlot[] : []),
+  direction: (slot) => {
+    const v = mocap?.target.directionOf?.(slot);
+    return v ? [v.x, v.y, v.z] : null;
+  },
+  aim: (slot) => {
+    const joints = mocap?.lastJoints;
+    const aim = SLOTS[slot].aim;
+    if (!joints || !aim) return null;
+    const v = dir(joints[aim[0]], joints[aim[1]]);
+    return [v.x, v.y, v.z];
+  },
+};
+
+type Fileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+
+/** Which backend actually got used, for the status line. */
+let activeDelegate: "GPU" | "CPU" = "CPU";
+
+async function createLandmarker(fileset: Fileset): Promise<PoseLandmarker> {
+  const options = (delegate: "GPU" | "CPU"): PoseLandmarkerOptions => ({
+    baseOptions: { modelAssetPath: MODEL_PATH, delegate },
+    runningMode: "VIDEO",
+    numPoses: MAX_POSES,
+    minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+  });
+
+  // GPU is the right default on real hardware, but it is far slower than CPU
+  // when WebGL is being emulated in software. ?delegate=cpu forces CPU.
+  const requested = new URLSearchParams(location.search).get("delegate");
+  const order: Array<"GPU" | "CPU"> =
+    requested === "cpu" ? ["CPU"] : requested === "gpu" ? ["GPU"] : ["GPU", "CPU"];
+
+  let lastErr: unknown;
+  for (const delegate of order) {
+    try {
+      const landmarker = await PoseLandmarker.createFromOptions(fileset, options(delegate));
+      activeDelegate = delegate;
+      return landmarker;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`${delegate} delegate unavailable, trying next:`, err);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+/* --------------------------- the loop ---------------------------- */
+
+function predict(): void {
+  rafId = requestAnimationFrame(predict);
+
+  const now = performance.now();
+
+  const ready =
+    landmarker && hasSource && video.readyState >= 2 && video.videoWidth > 0;
+
+  if (ready && video.currentTime !== lastVideoTime) {
+    // The motion pipeline runs on the *video's* clock, not the wall clock: if
+    // inference can only manage 6 fps, the take still plays at the speed of the
+    // clip instead of crawling in slow motion.
+    const dt = sourceDelta(video.currentTime);
+    lastVideoTime = video.currentTime;
+    const t0 = performance.now();
+    const result = landmarker!.detectForVideo(video, now);
+    inferMs = inferMs === 0 ? performance.now() - t0 : inferMs * 0.8 + (performance.now() - t0) * 0.2;
+
+    processedFrames++;
+    lastPoses = result.landmarks;
+    if (mode === "trace") {
+      renderOverlay(lastPoses);
+    } else if (mocap && result.landmarks.length > 0) {
+      mocap.update(result.landmarks[0], aspect, dt);
+    }
+    updateStats(result.landmarks);
+  }
+
+  if (mocap?.recorder.active) {
+    const seconds = mocap.recorder.duration;
+    recBadgeText.textContent = `recording · ${seconds.toFixed(1)}s`;
+    statTake.textContent = `${seconds.toFixed(1)} s`;
+  }
+
+  if (mode === "character" && scene) {
+    scene.render();
+  }
+}
+
+function renderOverlay(poses: NormalizedLandmark[][]): void {
+  const tracked = drawPoses(overlay, poses, connections, {
+    skeleton: optSkeleton.checked,
+    points: optPoints.checked,
+    face: optFace.checked,
+  });
+  statTracked.textContent = String(tracked);
+}
+
+function updateStats(poses: NormalizedLandmark[][]): void {
+  statPoses.textContent = String(poses.length);
+  statInfer.textContent = `${inferMs.toFixed(1)} ms`;
+
+  procFrames++;
+  const elapsed = performance.now() - fpsWindowStart;
+  if (elapsed >= 500) {
+    detectFps = (procFrames * 1000) / elapsed;
+    procFrames = 0;
+    fpsWindowStart = performance.now();
+    statFps.textContent = detectFps.toFixed(0);
+  }
+}
+
+/* ----------------------------- views ----------------------------- */
+
+function setMode(next: "trace" | "character"): void {
+  mode = next;
+  stage.classList.toggle("mode-3d", next === "character");
+  viewTrace.classList.toggle("active", next === "trace");
+  viewChar.classList.toggle("active", next === "character");
+  overlayCard.hidden = next === "character";
+
+  if (next === "character" && scene) {
+    scene.resize(stage.clientWidth, stage.clientHeight);
+    scene.render();
+  } else if (next === "trace") {
+    renderOverlay(lastPoses);
+  }
+}
+
+/* --------------------------- sources ------------------------------ */
+
+function loadFile(file: File): void {
+  stopCamera();
+  revokeObjectUrl();
+
+  objectUrl = URL.createObjectURL(file);
+  video.srcObject = null;
+  video.src = objectUrl;
+  video.loop = true;
+  video.controls = true;
+  video.currentTime = 0;
+  hasSource = true;
+  lastVideoTime = -1;
+  lastSourceTime = -1;
+  resetTracking();
+  emptyEl.hidden = true;
+  void video.play().catch(() => {
+    /* autoplay may be blocked until the user interacts; controls remain */
+  });
+  setStatus("ok", `playing ${file.name}`);
+}
+
+/**
+ * The one-click demo. A visitor with no clip of their own should still see the
+ * whole pipeline run, so the app ships with a short piece of real footage and
+ * this plays it through the same file path as a dropped clip.
+ */
+let sampleLoading = false;
+
+async function loadSample(): Promise<void> {
+  if (sampleLoading || !landmarker) return;
+  sampleLoading = true;
+  sampleBtn.disabled = true;
+  emptySample.disabled = true;
+  setStatus("boot", "loading the sample clip…");
+  try {
+    const response = await fetch(SAMPLE_CLIP);
+    if (!response.ok) throw new Error(`the sample clip returned HTTP ${response.status}`);
+    const blob = await response.blob();
+    loadFile(new File([blob], "sample-walk.mp4", { type: blob.type || "video/mp4" }));
+    // The character view is the payoff; the trace is one click away.
+    setMode("character");
+    setStatus("ok", "sample clip · real footage · on-device");
+  } catch (err) {
+    setStatus("error", "sample failed — " + message(err));
+  } finally {
+    sampleLoading = false;
+    sampleBtn.disabled = false;
+    emptySample.disabled = false;
+  }
+}
+
+async function toggleCamera(): Promise<void> {
+  if (cameraStream) {
+    stopCamera();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false,
+    });
+    revokeObjectUrl();
+    cameraStream = stream;
+    video.removeAttribute("src");
+    video.srcObject = stream;
+    video.loop = false;
+    video.controls = false;
+    hasSource = true;
+    lastVideoTime = -1;
+    lastSourceTime = -1;
+    resetTracking();
+    emptyEl.hidden = true;
+    await video.play();
+    camBtn.textContent = "Stop camera";
+    setStatus("ok", "camera live");
+  } catch (err) {
+    setStatus("error", "camera blocked — " + message(err));
+  }
+}
+
+function stopCamera(): void {
+  if (!cameraStream) return;
+  cameraStream.getTracks().forEach((t) => t.stop());
+  cameraStream = null;
+  video.srcObject = null;
+  hasSource = false;
+  lastVideoTime = -1;
+  lastSourceTime = -1;
+  emptyEl.hidden = false;
+  camBtn.textContent = "Use camera";
+  resetTracking();
+}
+
+function revokeObjectUrl(): void {
+  if (objectUrl) {
+    URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+  }
+}
+
+/* -------------------------- characters ---------------------------- */
+
+function prettyName(source: string): string {
+  const file = source.split(/[?#]/)[0].split("/").pop() ?? source;
+  return file.replace(/\.(glb|gltf)$/i, "");
+}
+
+async function loadCharacterFile(file: File): Promise<void> {
+  const url = URL.createObjectURL(file);
+  await loadCharacterUrl(url, prettyName(file.name), true);
+  if (!character) URL.revokeObjectURL(url);
+}
+
+/** Load a `.glb` from a URL or an object URL, and make it the active character. */
+async function loadCharacterUrl(url: string, name: string, owned = false): Promise<void> {
+  if (!mocap) return;
+  charInfo.dataset.state = "loading";
+  charName.textContent = name;
+  charDetail.textContent = "reading skeleton…";
+  charFile.disabled = true;
+
+  try {
+    const loaded = await loadCharacter({ url, name });
+    revokeCharacterUrl();
+    characterUrl = owned ? url : null;
+    disposeCharacter();
+    character = loaded;
+    mocap.setTarget(loaded);
+    // A take belongs to the character it was recorded on: those tracks name its
+    // bones, and the exporter would drop them all on a different rig.
+    clearTake();
+
+    charInfo.dataset.state = "loaded";
+    charDetail.textContent = `${loaded.report.matched}/${BONE_SLOTS.length} bones · ${loaded.report.convention} · ${loaded.report.rawHeight.toFixed(2)} → ${(loaded.report.rawHeight * loaded.report.scale).toFixed(2)} units`;
+    charReset.hidden = false;
+    setStatus("ok", `${loaded.name} loaded · ${loaded.summary}`);
+    setMode("character");
+  } catch (err) {
+    charInfo.dataset.state = "error";
+    charDetail.textContent = message(err);
+    setStatus("error", message(err));
+  } finally {
+    charFile.disabled = false;
+  }
+}
+
+function useMannequin(): void {
+  if (!mocap) return;
+  revokeCharacterUrl();
+  disposeCharacter();
+  mocap.setTarget(null);
+  clearTake();
+  charInfo.dataset.state = "mannequin";
+  charName.textContent = "Built-in mannequin";
+  charDetail.textContent = "16/16 bones · built in code";
+  charReset.hidden = true;
+  setStatus("ok", `built-in mannequin · ${activeDelegate} · on-device`);
+}
+
+function disposeCharacter(): void {
+  character?.dispose?.();
+  character = null;
+}
+
+function revokeCharacterUrl(): void {
+  if (characterUrl) {
+    URL.revokeObjectURL(characterUrl);
+    characterUrl = null;
+  }
+}
+
+/* ---------------------------- takes ------------------------------- */
+
+function toggleRecord(): void {
+  if (!mocap) return;
+  if (mocap.recorder.active) {
+    const recorded = mocap.stopRecording();
+    recBtn.textContent = "● Record take";
+    recBtn.classList.remove("recording");
+    recBadge.hidden = true;
+    if (!recorded) {
+      setStatus("error", "nothing to save — play a clip with a person in frame");
+      return;
+    }
+    take = recorded;
+    statTake.textContent = `${recorded.duration.toFixed(1)} s`;
+    takeNote.textContent = `${recorded.duration.toFixed(1)} s on ${recorded.bones} bones. Export it as a .glb, or record another take.`;
+    setStatus("ok", `take recorded · ${recorded.duration.toFixed(1)}s · ${recorded.bones} bones`);
+    updateTakeButtons();
+    return;
+  }
+
+  setMode("character");
+  clearTake();
+  mocap.startRecording();
+  recBtn.textContent = "■ Stop recording";
+  recBtn.classList.add("recording");
+  recBadge.hidden = false;
+  recBadgeText.textContent = "recording · 0.0s";
+  setStatus("ok", "recording the take…");
+}
+
+function clearTake(): void {
+  take = null;
+  statTake.textContent = "—";
+  takeNote.textContent = "Record the motion, then export the character and its animation as one .glb — it opens already animated in Blender or any glTF viewer.";
+  updateTakeButtons();
+}
+
+function updateTakeButtons(): void {
+  glbBtn.disabled = !take;
+}
+
+async function exportTake(): Promise<void> {
+  if (!mocap || !take) return;
+  glbBtn.disabled = true;
+  try {
+    const blob = await exportGlb(mocap.target, take.clip);
+    downloadBlob(blob, timestampedName("glb"));
+    setStatus("ok", `exported ${(blob.size / 1024).toFixed(0)} kB · ${take.bones} animated bones`);
+  } catch (err) {
+    console.error(err);
+    setStatus("error", "export failed — " + message(err));
+  } finally {
+    updateTakeButtons();
+  }
+}
+
+async function toggleVideoExport(): Promise<void> {
+  if (!scene) return;
+  if (canvasRecorder.active) {
+    vidBtn.disabled = true;
+    try {
+      const blob = await canvasRecorder.stop();
+      downloadBlob(blob, timestampedName("webm"));
+      setStatus("ok", `video saved · ${(blob.size / 1048576).toFixed(1)} MB`);
+    } catch (err) {
+      setStatus("error", "video export failed — " + message(err));
+    } finally {
+      vidBtn.textContent = "Export .webm video";
+      vidBtn.classList.remove("recording");
+      vidBtn.disabled = false;
+    }
+    return;
+  }
+
+  setMode("character");
+  canvasRecorder.start(scene.renderer.domElement);
+  vidBtn.textContent = "■ Stop & save .webm";
+  vidBtn.classList.add("recording");
+  setStatus("ok", "recording the 3D view…");
+}
+
+/* --------------------------- DOM wiring -------------------------- */
+
+video.addEventListener("loadedmetadata", () => {
+  if (!video.videoWidth || !video.videoHeight) return;
+  aspect = video.videoWidth / video.videoHeight;
+  stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  overlay.width = video.videoWidth;
+  overlay.height = video.videoHeight;
+  clearOverlay();
+  if (mode === "character" && scene) {
+    scene.resize(stage.clientWidth, stage.clientHeight);
+  }
+});
+
+fileInput.addEventListener("change", () => {
+  const file = fileInput.files?.[0];
+  if (file) loadFile(file);
+});
+
+charFile.addEventListener("change", () => {
+  const file = charFile.files?.[0];
+  if (file) void loadCharacterFile(file);
+  charFile.value = "";
+});
+
+charReset.addEventListener("click", () => useMannequin());
+recBtn.addEventListener("click", () => toggleRecord());
+glbBtn.addEventListener("click", () => void exportTake());
+vidBtn.addEventListener("click", () => void toggleVideoExport());
+
+camBtn.addEventListener("click", () => void toggleCamera());
+emptyCam.addEventListener("click", () => void toggleCamera());
+emptyPick.addEventListener("click", () => fileInput.click());
+viewTrace.addEventListener("click", () => setMode("trace"));
+viewChar.addEventListener("click", () => setMode("character"));
+
+stage.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  stage.classList.add("dragging");
+});
+stage.addEventListener("dragleave", () => stage.classList.remove("dragging"));
+stage.addEventListener("drop", (e) => {
+  e.preventDefault();
+  stage.classList.remove("dragging");
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (isCharacterFile(file)) void loadCharacterFile(file);
+  else if (file.type.startsWith("video/")) loadFile(file);
+  else setStatus("error", "drop a video to animate, or a .glb character to animate with it");
+});
+
+/** `.glb` / `.gltf`, by extension or by mime — drag & drop often has no type. */
+function isCharacterFile(file: File): boolean {
+  return /\.(glb|gltf)$/i.test(file.name) || file.type === "model/gltf-binary" || file.type === "model/gltf+json";
+}
+
+for (const el of [optSkeleton, optPoints, optFace]) {
+  el.addEventListener("change", () => {
+    if (!optSkeleton.checked && !optPoints.checked) clearOverlay();
+    else renderOverlay(lastPoses);
+  });
+}
+
+new ResizeObserver(() => {
+  if (mode === "character" && scene) scene.resize(stage.clientWidth, stage.clientHeight);
+}).observe(stage);
+
+sampleBtn.addEventListener("click", () => void loadSample());
+emptySample.addEventListener("click", () => void loadSample());
+
+/* -------------------------- become an app ------------------------- */
+
+/** The Chromium-only install event; Safari and Firefox do not fire it. */
+interface InstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+let installPrompt: InstallPromptEvent | null = null;
+
+function offerInstall(): void {
+  const standalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  if (standalone) return;
+
+  // iOS has no install prompt event at all, only Share → Add to Home Screen,
+  // so the button is shown there and explains itself when pressed.
+  const apple = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (apple) installBtn.hidden = false;
+
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    installPrompt = event as InstallPromptEvent;
+    installBtn.hidden = false;
+  });
+
+  window.addEventListener("appinstalled", () => {
+    installPrompt = null;
+    installBtn.hidden = true;
+    installHint.hidden = true;
+    setStatus("ok", "installed · works offline");
+  });
+
+  installBtn.addEventListener("click", async () => {
+    if (!installPrompt) {
+      installHint.innerHTML = apple
+        ? "To keep Skelo as an app: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. It opens full screen and works offline."
+        : "To keep Skelo as an app: open your browser menu and choose <strong>Install</strong> (or <strong>Add to Home screen</strong>). It then opens full screen and works offline.";
+      installHint.hidden = false;
+      return;
+    }
+    installBtn.disabled = true;
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } finally {
+      installPrompt = null;
+      installBtn.disabled = false;
+    }
+  });
+}
+
+/**
+ * The build writes `sw.js` next to the app, precaching every file that came out
+ * of it, so a second visit works with the network off. Registration is
+ * production-only: a dev server serves unhashed modules that must not be
+ * cached behind the developer's back.
+ */
+function registerOffline(): void {
+  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker
+      .register(`${import.meta.env.BASE_URL}sw.js`)
+      .catch((err) => console.warn("offline cache unavailable:", err));
+  });
+}
+
+/**
+ * The service worker precaches the shell; this hands it the two big runtime
+ * files (`/wasm/…`, `/models/…`) that this browser actually loaded. Without it
+ * a first visit would only be offline-capable for the shell, and the pose
+ * runtime would have to be discovered on a second visit.
+ */
+function warmOfflineCache(): void {
+  if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+  void navigator.serviceWorker.ready.then((registration) => {
+    const urls = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .filter((name) => name.startsWith(location.origin))
+      .map((name) => name.slice(location.origin.length))
+      .filter((path) => path.startsWith("/wasm/") || path.startsWith("/models/"));
+    if (urls.length > 0) registration.active?.postMessage({ type: "warm", urls });
+  });
+}
+
+offerInstall();
+registerOffline();
+
+window.addEventListener("beforeunload", () => {
+  cancelAnimationFrame(rafId);
+  stopCamera();
+  revokeObjectUrl();
+  revokeCharacterUrl();
+  mocap?.dispose();
+  scene?.dispose();
+  landmarker?.close();
+});
+
+/* ---------------------------- helpers ---------------------------- */
+
+/**
+ * Seconds between video frames, following the media clock — including the wrap
+ * when a looping clip starts over.
+ */
+function sourceDelta(currentTime: number): number {
+  const previous = lastSourceTime;
+  lastSourceTime = currentTime;
+  if (previous < 0) return 1 / 30;
+  let delta = currentTime - previous;
+  if (delta <= 0) {
+    const duration = video.duration;
+    delta = Number.isFinite(duration) && duration > 0 ? delta + duration : 1 / 30;
+  }
+  return Math.min(Math.max(delta, 1 / 240), 0.5);
+}
+
+function clearOverlay(): void {
+  const ctx = overlay.getContext("2d");
+  ctx?.clearRect(0, 0, overlay.width, overlay.height);
+}
+
+function resetTracking(): void {
+  lastPoses = [];
+  statPoses.textContent = "0";
+  statTracked.textContent = "0";
+  mocap?.reset();
+  clearOverlay();
+}
+
+function setStatus(state: "boot" | "ok" | "error", text: string): void {
+  statusEl.dataset.state = state;
+  statusText.textContent = text;
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
