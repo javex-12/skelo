@@ -18,7 +18,7 @@ function kneeWorld(m: Mocap): THREE.Vector3 {
 describe("Mocap", () => {
   it("holds a joint through occlusion instead of snapping", () => {
     const m = new Mocap(stubScene);
-    for (let i = 0; i < 30; i++) m.update(standingPerson(), 1, 1 / 60);
+    for (let i = 0; i < 30; i++) m.update([standingPerson()], 1, 1 / 60);
     const before = kneeWorld(m).clone();
 
     // The left leg vanishes and its raw position jumps somewhere far away.
@@ -26,7 +26,7 @@ describe("Mocap", () => {
     set(hidden, L.LEFT_HIP, 0.3, 0.55, 0);
     set(hidden, L.LEFT_KNEE, 0.3, 0.65, 0);
     set(hidden, L.LEFT_ANKLE, 0.25, 0.82, 0);
-    for (let i = 0; i < 12; i++) m.update(hidden, 1, 1 / 60);
+    for (let i = 0; i < 12; i++) m.update([hidden], 1, 1 / 60);
 
     const after = kneeWorld(m);
     expect(after.distanceTo(before)).toBeLessThan(0.05);
@@ -43,12 +43,12 @@ describe("Mocap", () => {
 
     m.setTarget(swapped);
     expect(m.target).toBe(swapped);
-    m.update(standingPerson(), 1, 1 / 60);
+    m.update([standingPerson()], 1, 1 / 60);
     expect(poses).toHaveLength(1);
 
     m.setTarget(null);
     expect(m.target).toBe(m.mannequin);
-    m.update(standingPerson(), 1, 1 / 60);
+    m.update([standingPerson()], 1, 1 / 60);
     expect(poses).toHaveLength(1);
   });
 
@@ -58,7 +58,7 @@ describe("Mocap", () => {
 
     m.startRecording();
     expect(m.recorder.active).toBe(true);
-    for (let i = 0; i < 20; i++) m.update(standingPerson(), 1, 1 / 60);
+    for (let i = 0; i < 20; i++) m.update([standingPerson()], 1, 1 / 60);
     const take = m.stopRecording();
 
     expect(take).not.toBeNull();
@@ -74,13 +74,44 @@ describe("Mocap", () => {
 
   it("follows a visible joint", () => {
     const m = new Mocap(stubScene);
-    for (let i = 0; i < 30; i++) m.update(standingPerson(), 1, 1 / 60);
+    for (let i = 0; i < 30; i++) m.update([standingPerson()], 1, 1 / 60);
     const before = kneeWorld(m).clone();
 
     const raised = standingPerson();
     set(raised, L.LEFT_KNEE, 0.56, 0.62);
-    for (let i = 0; i < 60; i++) m.update(raised, 1, 1 / 60);
+    for (let i = 0; i < 60; i++) m.update([raised], 1, 1 / 60);
 
     expect(kneeWorld(m).distanceTo(before)).toBeGreaterThan(0.05);
+  });
+
+  it("clamps grounding to prevent sinking through the floor", () => {
+    const m = new Mocap(stubScene);
+    const initialRootY = m.rig.group.position.y;
+    const airPose = standingPerson();
+    // Simulate feet lifted off the ground (e.g. jump or occluded lower body)
+    set(airPose, L.LEFT_ANKLE, 0.545, 0.4);
+    set(airPose, L.RIGHT_ANKLE, 0.455, 0.4);
+    set(airPose, L.LEFT_FOOT_INDEX, 0.545, 0.42);
+    set(airPose, L.RIGHT_FOOT_INDEX, 0.455, 0.42);
+
+    for (let i = 0; i < 120; i++) m.update([airPose], 1, 1 / 30);
+
+    // Root should never sink down through the floor (drop must not exceed 0.12m)
+    expect(m.rig.group.position.y).toBeGreaterThanOrEqual(initialRootY - 0.12);
+  });
+
+  it("elevates the character when the subject jumps", () => {
+    const m = new Mocap(stubScene);
+    for (let i = 0; i < 30; i++) m.update([standingPerson()], 1, 1 / 60);
+    const standingRootY = m.rig.group.position.y;
+
+    // Simulate an upward jump where hips and all keypoints lift upward (smaller normalized y)
+    const jumpPose = standingPerson();
+    for (let i = 0; i < 33; i++) {
+      jumpPose[i] = { ...jumpPose[i], y: jumpPose[i].y - 0.1 };
+    }
+    for (let i = 0; i < 30; i++) m.update([jumpPose], 1, 1 / 60);
+
+    expect(m.rig.group.position.y).toBeGreaterThan(standingRootY + 0.1);
   });
 });

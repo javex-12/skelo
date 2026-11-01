@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { Vec3 } from "./filter";
-import type { Joints } from "./pose";
+import type { Joints, JointVisibility } from "./pose";
 import { describeDetection, detectHumanoid, type DetectionResult } from "./humanoid";
 import { Retargeter, orientationFrom, type PoseTarget } from "./retarget";
 import { BONE_SLOTS, type BoneSlot } from "./skeleton";
@@ -21,6 +21,12 @@ export interface CharacterReport {
   rawHeight: number;
   /** Uniform scale applied to fit the stage. */
   scale: number;
+  /** True when the mesh had no bones and a skeleton was fitted to it. */
+  autoRigged: boolean;
+  /** Vertices in the mesh, when it had to be auto-rigged. */
+  vertices?: number;
+  /** Arm layout the auto-rig found ("A-pose", "arms down", "T-pose"). */
+  pose?: string;
 }
 
 export interface LoadedCharacter extends PoseTarget {
@@ -68,9 +74,13 @@ export async function loadCharacter(input: { url: string; name?: string }): Prom
       skeletons.set(mesh.skeleton, mesh.skeleton.bones);
     }
   });
-  const bones = pickSkeleton(gltf.scene, skeletons);
+
+  let bones = pickSkeleton(gltf.scene, skeletons);
   if (bones.length === 0) {
-    throw new Error(`${name} has no skeleton — it looks like a static model, not a rigged character`);
+    throw new Error(
+      `${name} has no skeleton — Skelo works with real rigged humanoid characters for clean, natural deformation. ` +
+        `Please select a character from the library or load a rigged humanoid (.glb) from Mixamo, Ready Player Me, or Blender.`
+    );
   }
 
   const detection = detectHumanoid(bones.map((b) => b.name));
@@ -116,9 +126,13 @@ export async function loadCharacter(input: { url: string; name?: string }): Prom
       convention: detection.convention,
       rawHeight: fit.height,
       scale: fit.scale,
+      autoRigged: false,
     },
-    applyPose(joints: Joints): void {
-      retargeter.applyPose(joints);
+    applyPose(joints: Joints, visibility?: JointVisibility): void {
+      retargeter.applyPose(joints, visibility);
+    },
+    rest(): void {
+      retargeter.rest();
     },
     directionOf(slot: BoneSlot): THREE.Vector3 | null {
       return retargeter.directionOf(slot);

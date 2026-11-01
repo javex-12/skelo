@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { Joints } from "./pose";
+import type { Joints, JointVisibility } from "./pose";
 import { Retargeter, type PoseTarget } from "./retarget";
 import { HIP_HEIGHT, SLOTS, SLOT_ORDER, slotRestDir, type BoneSlot } from "./skeleton";
 
@@ -88,8 +88,12 @@ export class HumanoidRig implements PoseTarget {
     return this.group;
   }
 
-  applyPose(joints: Joints): void {
-    this.retargeter.applyPose(joints);
+  applyPose(joints: Joints, visibility?: JointVisibility): void {
+    this.retargeter.applyPose(joints, visibility);
+  }
+
+  rest(): void {
+    this.retargeter.rest();
   }
 
   directionOf(slot: BoneSlot): THREE.Vector3 | null {

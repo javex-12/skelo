@@ -35,11 +35,13 @@ const T_POSE: SyntheticBone[] = [
   { name: "LeftArm", parent: "LeftShoulder", offset: [0.1, 0, 0] },
   { name: "LeftForeArm", parent: "LeftArm", offset: [0.28, 0, 0] },
   { name: "LeftHand", parent: "LeftForeArm", offset: [0.25, 0, 0] },
+  { name: "LeftHandIndex", parent: "LeftHand", offset: [0.1, 0, 0] },
 
   { name: "RightShoulder", parent: "Spine2", offset: [-0.05, 0.1, 0] },
   { name: "RightArm", parent: "RightShoulder", offset: [-0.1, 0, 0] },
   { name: "RightForeArm", parent: "RightArm", offset: [-0.28, 0, 0] },
   { name: "RightHand", parent: "RightForeArm", offset: [-0.25, 0, 0] },
+  { name: "RightHandIndex", parent: "RightHand", offset: [-0.1, 0, 0] },
 
   { name: "LeftUpLeg", parent: "Hips", offset: [0.09, -0.05, 0] },
   { name: "LeftLeg", parent: "LeftUpLeg", offset: [0, -0.45, 0] },
@@ -355,5 +357,60 @@ describe("Retargeter on a loaded skeleton", () => {
     expect(() =>
       new Retargeter({ root, bones: {} as Partial<Record<BoneSlot, THREE.Object3D>> }),
     ).toThrow(/hips/);
+  });
+
+  it("damps phantom yaw and limits neck rotation on walking strides", () => {
+    const { retargeter, bones } = tPoseTarget();
+    const walkJoints = standingJoints();
+    // One leg forward, one leg back with noisy depth
+    walkJoints.head = { x: 0.05, y: 0.85, z: -0.1 };
+    walkJoints.hipLeft = { x: 0.1, y: 0, z: -0.2 };
+    walkJoints.kneeLeft = { x: 0.1, y: -0.4, z: -0.2 };
+    walkJoints.hipRight = { x: -0.1, y: 0, z: 0.2 };
+    walkJoints.kneeRight = { x: -0.1, y: -0.4, z: 0.3 };
+    retargeter.applyPose(walkJoints);
+
+    const hipsEuler = new THREE.Euler().setFromQuaternion(bones.Hips.quaternion);
+    const neckEuler = new THREE.Euler().setFromQuaternion(bones.Neck.quaternion);
+
+    // Phantom hip yaw from monocular Z depth should be damped to <= 30 deg (previously was 63 deg)
+    const hipsYawDeg = Math.abs(hipsEuler.y * 180 / Math.PI);
+    expect(hipsYawDeg).toBeLessThanOrEqual(30);
+
+    // Neck should not twist off shoulders
+    const neckAngle = Math.abs(neckEuler.y * 180 / Math.PI);
+    expect(neckAngle).toBeLessThan(15);
+  });
+
+  it("rotates body orientation when subject turns sideways for a profile stance or side walk", () => {
+    const { retargeter, bones } = tPoseTarget();
+    const sideJoints = standingJoints();
+    // Shoulder axis points along Z (profile view: left shoulder forward, right shoulder back)
+    sideJoints.shoulderLeft = { x: 0.05, y: 0.45, z: 0.22 };
+    sideJoints.shoulderRight = { x: -0.05, y: 0.45, z: -0.22 };
+    sideJoints.hipLeft = { x: 0.05, y: 0, z: 0.15 };
+    sideJoints.hipRight = { x: -0.05, y: 0, z: -0.15 };
+    retargeter.applyPose(sideJoints);
+
+    const hipsEuler = new THREE.Euler().setFromQuaternion(bones.Hips.quaternion);
+    const hipsYawDeg = Math.abs(hipsEuler.y * 180 / Math.PI);
+    // Real profile turns / side walks should rotate significantly (at least 50 deg)
+    expect(hipsYawDeg).toBeGreaterThanOrEqual(50);
+  });
+
+  it("allows deep squats and knee flexion past 90 degrees", () => {
+    const rig = new HumanoidRig();
+    const squatJoints = standingJoints();
+    // Hips drop, thighs rotate forward and shins fold backward into deep squat
+    squatJoints.hips = { x: 0, y: -0.3, z: 0 };
+    squatJoints.hipLeft = { x: 0.12, y: -0.3, z: 0 };
+    squatJoints.kneeLeft = { x: 0.15, y: -0.28, z: 0.35 }; // Thigh horizontal/pointing forward
+    squatJoints.ankleLeft = { x: 0.15, y: -0.65, z: 0.05 }; // Shin angled back under body
+    rig.applyPose(squatJoints);
+
+    rig.group.updateMatrixWorld(true);
+    // Thigh should angle forward significantly
+    const thighDir = boneDirection(rig.group, rig.bones.thighL, rig.bones.shinL);
+    expect(thighDir.z).toBeGreaterThan(0.4);
   });
 });

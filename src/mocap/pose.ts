@@ -2,6 +2,12 @@ import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { Vec3 } from "./filter";
 import { L, type Side } from "./landmarks";
 
+/**
+ * Keep 65% of MediaPipe's estimated depth for natural 3D reaching, strides, and perspective
+ * while filtering out monocular noise.
+ */
+const DEPTH_DAMPING = 0.65;
+
 export type JointName =
   | "hips"
   | "chest"
@@ -9,9 +15,11 @@ export type JointName =
   | "shoulderLeft"
   | "elbowLeft"
   | "wristLeft"
+  | "handLeft"
   | "shoulderRight"
   | "elbowRight"
   | "wristRight"
+  | "handRight"
   | "hipLeft"
   | "kneeLeft"
   | "ankleLeft"
@@ -54,7 +62,11 @@ export function buildPose(
     return {
       x: (p.x - hipMid.x) * aspect * scale,
       y: (hipMid.y - p.y) * scale,
-      z: -p.z * scale,
+      // MediaPipe's z is a monocular guess, and it is the axis that produces
+      // the "arms fold through the chest" look on a distant or back-facing
+      // subject. Only directions are retargeted, so pulling depth in toward the
+      // frontal plane costs a little sway and buys a lot of stability.
+      z: -p.z * scale * DEPTH_DAMPING,
     };
   };
 
@@ -65,9 +77,11 @@ export function buildPose(
     shoulderLeft: toScene(L.LEFT_SHOULDER),
     elbowLeft: toScene(L.LEFT_ELBOW),
     wristLeft: toScene(L.LEFT_WRIST),
+    handLeft: mid3(toScene(L.LEFT_INDEX), toScene(L.LEFT_PINKY)),
     shoulderRight: toScene(L.RIGHT_SHOULDER),
     elbowRight: toScene(L.RIGHT_ELBOW),
     wristRight: toScene(L.RIGHT_WRIST),
+    handRight: mid3(toScene(L.RIGHT_INDEX), toScene(L.RIGHT_PINKY)),
     hipLeft: toScene(L.LEFT_HIP),
     kneeLeft: toScene(L.LEFT_KNEE),
     ankleLeft: toScene(L.LEFT_ANKLE),
@@ -80,6 +94,16 @@ export function buildPose(
   // The root sits at the hip midpoint, not on one hip.
   joints.hips = { x: 0, y: 0, z: 0 };
 
+  // Monocular depth noise can push the toe landmark behind the ankle,
+  // flipping the foot bone 180° backward into the shin. Anatomically,
+  // a human toe is always in front (+Z) of the ankle. Ensure a forward floor stance.
+  if (joints.footLeft.z < joints.ankleLeft.z + 0.03) {
+    joints.footLeft.z = joints.ankleLeft.z + 0.03;
+  }
+  if (joints.footRight.z < joints.ankleRight.z + 0.03) {
+    joints.footRight.z = joints.ankleRight.z + 0.03;
+  }
+
   const v = (i: number): number => lm[i].visibility ?? 1;
   const vis: JointVisibility = {
     hips: Math.min(v(L.LEFT_HIP), v(L.RIGHT_HIP)),
@@ -88,9 +112,11 @@ export function buildPose(
     shoulderLeft: v(L.LEFT_SHOULDER),
     elbowLeft: v(L.LEFT_ELBOW),
     wristLeft: v(L.LEFT_WRIST),
+    handLeft: v(L.LEFT_INDEX),
     shoulderRight: v(L.RIGHT_SHOULDER),
     elbowRight: v(L.RIGHT_ELBOW),
     wristRight: v(L.RIGHT_WRIST),
+    handRight: v(L.RIGHT_INDEX),
     hipLeft: v(L.LEFT_HIP),
     kneeLeft: v(L.LEFT_KNEE),
     ankleLeft: v(L.LEFT_ANKLE),
@@ -105,7 +131,7 @@ export function buildPose(
 }
 
 /** Map a side + joint kind to its name, for building rig aims. */
-export function jointName(kind: "shoulder" | "elbow" | "wrist" | "hip" | "knee" | "ankle" | "foot", side: Side): JointName {
+export function jointName(kind: "shoulder" | "elbow" | "wrist" | "hand" | "hip" | "knee" | "ankle" | "foot", side: Side): JointName {
   const cap = side === "left" ? "Left" : "Right";
   return `${kind}${cap}` as JointName;
 }

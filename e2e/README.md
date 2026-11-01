@@ -147,7 +147,7 @@ slow or still.
 The other checks prove the pipeline works. This one proves the thing someone
 non-technical actually keeps:
 
-- pressing **▶ Play the sample** with no file chosen decodes the bundled clip,
+- pressing **Play workout sample** with no file chosen decodes the bundled clip,
   plays it, and produces landmarks — and at least 15 of the 33 tracked points,
   so "the app opened" cannot pass for "the app works";
 - `manifest.webmanifest` is served, parses, has `display: "standalone"`, and

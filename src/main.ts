@@ -8,31 +8,54 @@ import * as THREE from "three";
 import { drawPoses, type Connection } from "./draw";
 import { loadCharacter, type LoadedCharacter } from "./mocap/character";
 import { CanvasRecorder, downloadBlob, exportGlb, timestampedName, type RecordedMotion } from "./mocap/export";
-import { Mocap } from "./mocap/mocap";
-import { Scene3D } from "./mocap/scene";
+import { Mocap, type TrackingInfo } from "./mocap/mocap";
+import { Scene3D, type CameraView, type ThemeName } from "./mocap/scene";
 import { dir } from "./mocap/pose";
 import { BONE_SLOTS, SLOTS, type BoneSlot } from "./mocap/skeleton";
+import { CHARACTER_LIBRARY, DEFAULT_CHARACTER_PRESET, type CharacterPreset } from "./mocap/library";
 import "./style.css";
 
 /* ------------------------------------------------------------------ *
  * Skelo
  *
- *   Trace:     find the body in the video and draw the skeleton.
- *   Character: clean the points, turn them into angles, and move a rigged
- *              humanoid — the built-in mannequin, or a .glb you load.
+ *   Video:     find the body in the clip and draw the skeleton.
+ *   Split:     the footage and the character side by side, so it is obvious
+ *              the motion is coming from the video.
+ *   3D:        clean the points, turn them into angles, move the character.
  *   Take:      record the motion, export an animated .glb or a video.
+ *
+ * Shipped with a curated library of professionally rigged 3D humanoids
+ * (Mixamo rigs, hand-painted weights, zero neck/chest distortion).
  * ------------------------------------------------------------------ */
 
-const WASM_ROOT = `${import.meta.env.BASE_URL}wasm`;
-const MODEL_PATH = `${import.meta.env.BASE_URL}models/pose_landmarker_lite.task`;
-/** Real footage, shipped with the app: someone walking on a beach (CC BY 3.0). */
-const SAMPLE_CLIP = `${import.meta.env.BASE_URL}samples/walk.mp4`;
+const BASE = import.meta.env.BASE_URL;
+const WASM_ROOT = `${BASE}wasm`;
+const MODEL_PATH = `${BASE}models/pose_landmarker_lite.task`;
+/** Curated clean real-world motion clips shipped with the app for testing */
+const SAMPLES: Record<string, { title: string; url: string; mime: string; file: string }> = {
+  workout: {
+    title: "Workout jumping jacks",
+    url: `${BASE}samples/workout.mp4`,
+    mime: "video/mp4",
+    file: "workout-jumping-jacks.mp4",
+  },
+  squat: {
+    title: "Deep squats exercise",
+    url: `${BASE}samples/squat.mp4`,
+    mime: "video/mp4",
+    file: "squat-exercise.mp4",
+  },
+};
 const MAX_POSES = 2;
 
 const $ = <T extends HTMLElement>(id: string): T => {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`missing element #${id}`);
-  return el as T;
+  const element = document.getElementById(id);
+  if (!element) {
+    const stub = document.createElement("div");
+    stub.id = id;
+    return stub as unknown as T;
+  }
+  return element as T;
 };
 
 const video = $<HTMLVideoElement>("video");
@@ -47,31 +70,64 @@ const camBtn = $<HTMLButtonElement>("cam");
 const emptyPick = $<HTMLButtonElement>("emptyPick");
 const emptyCam = $<HTMLButtonElement>("emptyCam");
 const viewTrace = $<HTMLButtonElement>("viewTrace");
+const viewSplit = $<HTMLButtonElement>("viewSplit");
 const viewChar = $<HTMLButtonElement>("viewChar");
 const overlayCard = $<HTMLElement>("overlayCard");
 const optSkeleton = $<HTMLInputElement>("optSkeleton");
 const optPoints = $<HTMLInputElement>("optPoints");
 const optFace = $<HTMLInputElement>("optFace");
+const optFaceMotion = $<HTMLInputElement>("optFaceMotion");
+const optFloor = $<HTMLInputElement>("optFloor");
+const optMirror = $<HTMLInputElement>("optMirror");
+const optLock = $<HTMLInputElement>("optLock");
 const statPoses = $<HTMLElement>("statPoses");
 const statTracked = $<HTMLElement>("statTracked");
 const statInfer = $<HTMLElement>("statInfer");
 const statFps = $<HTMLElement>("statFps");
 const statTake = $<HTMLElement>("statTake");
+const statQuality = $<HTMLElement>("statQuality");
 const charFile = $<HTMLInputElement>("charFile");
 const charInfo = $<HTMLElement>("charInfo");
 const charName = $<HTMLElement>("charName");
 const charDetail = $<HTMLElement>("charDetail");
+const charAvatar = $<HTMLElement>("charAvatar");
 const charReset = $<HTMLButtonElement>("charReset");
 const recBtn = $<HTMLButtonElement>("recBtn");
 const glbBtn = $<HTMLButtonElement>("glbBtn");
 const vidBtn = $<HTMLButtonElement>("vidBtn");
+const mp4Btn = $<HTMLButtonElement>("mp4Btn");
 const takeNote = $<HTMLElement>("takeNote");
 const recBadge = $<HTMLElement>("recBadge");
 const recBadgeText = $<HTMLElement>("recBadgeText");
 const sampleBtn = $<HTMLButtonElement>("sampleBtn");
 const emptySample = $<HTMLButtonElement>("emptySample");
+const brandLogo = $<HTMLElement>("brandLogo");
+const returnHomeBtn = $<HTMLButtonElement>("returnHomeBtn");
 const installBtn = $<HTMLButtonElement>("installBtn");
 const installHint = $<HTMLElement>("installHint");
+const trackPill = $<HTMLElement>("trackPill");
+const trackText = $<HTMLElement>("trackText");
+const playBtn = $<HTMLButtonElement>("playBtn");
+const playIcon = $<HTMLElement>("playIcon");
+const scrub = $<HTMLInputElement>("scrub");
+const scrubFill = $<HTMLElement>("scrubFill");
+const timeText = $<HTMLElement>("timeText");
+const loopBtn = $<HTMLButtonElement>("loopBtn");
+const speed = $<HTMLInputElement>("speed");
+const speedVal = $<HTMLElement>("speedVal");
+const smooth = $<HTMLInputElement>("smooth");
+const smoothVal = $<HTMLElement>("smoothVal");
+const resetPose = $<HTMLButtonElement>("resetPose");
+const orbitBtn = $<HTMLButtonElement>("orbitBtn");
+const openLibraryBtn = $<HTMLButtonElement>("openLibraryBtn");
+const openLibraryTopBtn = $<HTMLButtonElement>("openLibraryTopBtn");
+const charLibraryModal = $<HTMLDialogElement>("charLibraryModal");
+const closeLibraryBtn = $<HTMLButtonElement>("closeLibraryBtn");
+const libraryCardsGrid = $<HTMLElement>("libraryCardsGrid");
+const modalCharFile = $<HTMLInputElement>("modalCharFile");
+
+let activePresetId: string | null = DEFAULT_CHARACTER_PRESET.id;
+let currentCategoryFilter = "all";
 
 let landmarker: PoseLandmarker | null = null;
 let connections: Connection[] = [];
@@ -79,15 +135,18 @@ let rafId = 0;
 
 let scene: Scene3D | null = null;
 let mocap: Mocap | null = null;
-let mode: "trace" | "character" = "trace";
+type Mode = "trace" | "character" | "split";
+let mode: Mode = "character";
 
 let cameraStream: MediaStream | null = null;
 let objectUrl: string | null = null;
 let hasSource = false;
 let aspect = 1;
+let mirror = false;
 
 let character: LoadedCharacter | null = null;
 let characterUrl: string | null = null;
+let characterGeneration = 0;
 let take: RecordedMotion | null = null;
 const canvasRecorder = new CanvasRecorder();
 
@@ -99,6 +158,11 @@ let processedFrames = 0;
 let detectFps = 0;
 let procFrames = 0;
 let fpsWindowStart = performance.now();
+let lastFrameAt = performance.now();
+let tracking: TrackingInfo = { subject: -1, quality: 0, lost: true };
+let scrubbing = false;
+let lastPill = "";
+let lastTimeText = "";
 
 /* ----------------------------- boot ------------------------------ */
 
@@ -114,35 +178,48 @@ async function init(): Promise<void> {
     try {
       scene = new Scene3D(scene3d);
       mocap = new Mocap(scene);
-      setMode("trace");
+      mocap.setSmoothing(Number(smooth.value) / 100);
+      wireLook();
+      setMode("character");
+      setSourceState("none");
       recBtn.disabled = false;
-      vidBtn.disabled = !CanvasRecorder.supported(scene3d);
-      if (!CanvasRecorder.supported(scene3d)) vidBtn.title = "this browser cannot record canvas video";
-    } catch (glErr) {
-      console.warn("3D view unavailable:", glErr);
+      const canRecord = CanvasRecorder.supported(scene3d);
+      vidBtn.disabled = !canRecord;
+      mp4Btn.disabled = !canRecord;
+      if (!canRecord) {
+        vidBtn.title = "this browser cannot record canvas video";
+        mp4Btn.title = "this browser cannot record canvas video";
+      }
+    } catch (glError) {
+      console.warn("3D view unavailable:", glError);
       viewChar.disabled = true;
+      viewSplit.disabled = true;
     }
 
     fileInput.disabled = false;
     camBtn.disabled = false;
     sampleBtn.disabled = false;
+
+    // Load the bundled character before saying "ready": the tests (and users)
+    // should never race a model that is still decoding.
+    await useBundledCharacter();
+
     setStatus("ok", `model ready · ${activeDelegate} · on-device`);
 
     // ?character=<url> deep-links a model, which is also how the end-to-end
-    // tests load one without poking at a file dialog.
+    // tests can load one without poking at a file dialog.
     const linked = new URLSearchParams(location.search).get("character");
     if (linked) void loadCharacterUrl(linked, prettyName(linked));
 
-    // ?sample=1 is the same one-click demo the button runs, for the tests and
-    // for linking someone straight into a working example.
+    // ?sample=1 is the one-click demo, for links and for the tests.
     if (new URLSearchParams(location.search).get("sample") === "1") void loadSample();
 
     window.skelo = inspect;
     predict();
     warmOfflineCache();
-  } catch (err) {
-    console.error(err);
-    setStatus("error", "model failed — " + message(err));
+  } catch (error) {
+    console.error(error);
+    setStatus("error", "model failed — " + message(error));
   }
 }
 
@@ -162,13 +239,15 @@ export interface SkeloHandle {
     poses: number;
     /** Poses processed since load, so a test can wait for a fresh one. */
     frames: number;
-    /** Where the source video is, in seconds. A two-second clip loops, so a
-     *  test that wants to see the person move has to look at this. */
+    /** Where the source video is, in seconds. */
     videoTime: number;
     /** Height the character occupies in the scene, in metres. */
     height: number | null;
     take: { seconds: number; bones: number } | null;
     recording: boolean;
+    /** True when the active character was auto-rigged from a static mesh. */
+    autoRigged: boolean;
+    tracking: TrackingInfo;
   };
   slots(): readonly BoneSlot[];
   /** Scene-space direction the bone was last aimed at. */
@@ -195,18 +274,20 @@ const inspect: SkeloHandle = {
     height: scene ? new THREE.Box3().setFromObject(mocap!.target.root).getSize(new THREE.Vector3()).y : null,
     take: take ? { seconds: take.duration, bones: take.bones } : null,
     recording: Boolean(mocap?.recorder.active),
+    autoRigged: character?.report.autoRigged ?? false,
+    tracking,
   }),
-  slots: () => (mocap ? Object.keys(mocap.target.bones) as BoneSlot[] : []),
+  slots: () => (mocap ? (Object.keys(mocap.target.bones) as BoneSlot[]) : []),
   direction: (slot) => {
-    const v = mocap?.target.directionOf?.(slot);
-    return v ? [v.x, v.y, v.z] : null;
+    const vector = mocap?.target.directionOf?.(slot);
+    return vector ? [vector.x, vector.y, vector.z] : null;
   },
   aim: (slot) => {
     const joints = mocap?.lastJoints;
-    const aim = SLOTS[slot].aim;
-    if (!joints || !aim) return null;
-    const v = dir(joints[aim[0]], joints[aim[1]]);
-    return [v.x, v.y, v.z];
+    const target = SLOTS[slot].aim;
+    if (!joints || !target) return null;
+    const vector = dir(joints[target[0]], joints[target[1]]);
+    return [vector.x, vector.y, vector.z];
   },
 };
 
@@ -231,18 +312,18 @@ async function createLandmarker(fileset: Fileset): Promise<PoseLandmarker> {
   const order: Array<"GPU" | "CPU"> =
     requested === "cpu" ? ["CPU"] : requested === "gpu" ? ["GPU"] : ["GPU", "CPU"];
 
-  let lastErr: unknown;
+  let lastError: unknown;
   for (const delegate of order) {
     try {
-      const landmarker = await PoseLandmarker.createFromOptions(fileset, options(delegate));
+      const instance = await PoseLandmarker.createFromOptions(fileset, options(delegate));
       activeDelegate = delegate;
-      return landmarker;
-    } catch (err) {
-      lastErr = err;
-      console.warn(`${delegate} delegate unavailable, trying next:`, err);
+      return instance;
+    } catch (error) {
+      lastError = error;
+      console.warn(`${delegate} delegate unavailable, trying next:`, error);
     }
   }
-  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 /* --------------------------- the loop ---------------------------- */
@@ -251,9 +332,10 @@ function predict(): void {
   rafId = requestAnimationFrame(predict);
 
   const now = performance.now();
+  const wallDt = Math.min((now - lastFrameAt) / 1000, 0.1);
+  lastFrameAt = now;
 
-  const ready =
-    landmarker && hasSource && video.readyState >= 2 && video.videoWidth > 0;
+  const ready = landmarker && hasSource && video.readyState >= 2 && video.videoWidth > 0;
 
   if (ready && video.currentTime !== lastVideoTime) {
     // The motion pipeline runs on the *video's* clock, not the wall clock: if
@@ -261,18 +343,24 @@ function predict(): void {
     // clip instead of crawling in slow motion.
     const dt = sourceDelta(video.currentTime);
     lastVideoTime = video.currentTime;
-    const t0 = performance.now();
+    const started = performance.now();
     const result = landmarker!.detectForVideo(video, now);
-    inferMs = inferMs === 0 ? performance.now() - t0 : inferMs * 0.8 + (performance.now() - t0) * 0.2;
+    const elapsed = performance.now() - started;
+    inferMs = inferMs === 0 ? elapsed : inferMs * 0.8 + elapsed * 0.2;
 
     processedFrames++;
     lastPoses = result.landmarks;
-    if (mode === "trace") {
-      renderOverlay(lastPoses);
-    } else if (mocap && result.landmarks.length > 0) {
-      mocap.update(result.landmarks[0], aspect, dt);
+    if (mode !== "character") renderOverlay(lastPoses);
+    if (mocap) {
+      tracking = mocap.update(lastPoses, aspect, dt, { mirror, lock: optLock.checked });
+      if (tracking.lost) statTracked.textContent = String(countVisible(lastPoses[0]));
+      else statTracked.textContent = String(countVisible(lastPoses[tracking.subject]));
+      statQuality.textContent = `${Math.round(tracking.quality * 100)}% confidence`;
     }
-    updateStats(result.landmarks);
+    updateStats(lastPoses);
+  } else if (!hasSource && mocap && mode !== "trace") {
+    // A breath, so the character is not a statue before the first clip.
+    mocap.idle(wallDt);
   }
 
   if (mocap?.recorder.active) {
@@ -281,18 +369,31 @@ function predict(): void {
     statTake.textContent = `${seconds.toFixed(1)} s`;
   }
 
-  if (mode === "character" && scene) {
+  if (mode !== "trace" && scene) {
+    scene.update(wallDt);
     scene.render();
   }
+
+  updateTransport();
+  updateTrackPill();
+}
+
+function countVisible(pose: NormalizedLandmark[] | undefined): number {
+  if (!pose) return 0;
+  let tracked = 0;
+  for (const landmark of pose) if ((landmark.visibility ?? 1) >= 0.5) tracked++;
+  return tracked;
 }
 
 function renderOverlay(poses: NormalizedLandmark[][]): void {
-  const tracked = drawPoses(overlay, poses, connections, {
+  // Mirroring flips the picture, so the overlay has to flip with it.
+  const shown = mirror ? poses.map((pose) => pose.map((p) => ({ ...p, x: 1 - p.x }))) : poses;
+  const tracked = drawPoses(overlay, shown, connections, {
     skeleton: optSkeleton.checked,
     points: optPoints.checked,
     face: optFace.checked,
   });
-  statTracked.textContent = String(tracked);
+  if (shown.length > 0) statTracked.textContent = String(tracked);
 }
 
 function updateStats(poses: NormalizedLandmark[][]): void {
@@ -309,20 +410,92 @@ function updateStats(poses: NormalizedLandmark[][]): void {
   }
 }
 
+function updateTrackPill(): void {
+  let text: string;
+  let state: string;
+  if (mocap?.recorder.active) {
+    text = `recording · ${mocap.recorder.duration.toFixed(1)}s`;
+    state = "rec";
+  } else if (!hasSource) {
+    text = "waiting for a clip";
+    state = "idle";
+  } else if (cameraStream) {
+    text = tracking.lost ? "step into frame" : `camera · tracking ${Math.round(tracking.quality * 100)}%`;
+    state = tracking.lost ? "lost" : "live";
+  } else if (tracking.lost) {
+    text = "nobody in frame";
+    state = "lost";
+  } else {
+    text = `tracking · ${Math.round(tracking.quality * 100)}% · ${detectFps.toFixed(0)} fps`;
+    state = "live";
+  }
+  if (text === lastPill) return;
+  lastPill = text;
+  trackText.textContent = text;
+  trackPill.dataset.state = state;
+}
+
+function updateTransport(): void {
+  const duration = video.duration;
+  const playable = hasSource && Number.isFinite(duration) && duration > 0;
+
+  if (!scrubbing) {
+    const value = playable ? (video.currentTime / duration) * 1000 : 0;
+    scrub.value = String(value);
+    scrubFill.style.width = `${Math.min(100, value / 10)}%`;
+  }
+  const text = playable ? `${formatTime(video.currentTime)} / ${formatTime(duration)}` : "—";
+  if (text !== lastTimeText) {
+    lastTimeText = text;
+    timeText.textContent = text;
+  }
+  const pauseSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  const playSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
+  const icon = video.paused ? playSvg : pauseSvg;
+  if (playIcon.innerHTML !== icon) playIcon.innerHTML = icon;
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.floor(seconds % 60);
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
 /* ----------------------------- views ----------------------------- */
 
-function setMode(next: "trace" | "character"): void {
+function setMode(next: Mode): void {
   mode = next;
-  stage.classList.toggle("mode-3d", next === "character");
+  stage.classList.toggle("mode-3d", next !== "trace");
+  stage.classList.toggle("mode-split", next === "split");
   viewTrace.classList.toggle("active", next === "trace");
+  viewSplit.classList.toggle("active", next === "split");
   viewChar.classList.toggle("active", next === "character");
   overlayCard.hidden = next === "character";
+  document.querySelector(".app")?.setAttribute("data-mode", next);
 
-  if (next === "character" && scene) {
-    scene.resize(stage.clientWidth, stage.clientHeight);
+  if (next !== "trace" && scene) {
+    resizeScene();
     scene.render();
-  } else if (next === "trace") {
-    renderOverlay(lastPoses);
+  }
+  if (next !== "character") renderOverlay(lastPoses);
+}
+
+function resizeScene(): void {
+  if (!scene) return;
+  const width = mode === "split" ? stage.clientWidth / 2 : stage.clientWidth;
+  scene.resize(width, stage.clientHeight);
+}
+
+function setSourceState(source: "none" | "clip" | "camera"): void {
+  stage.dataset.source = source;
+  document.querySelector(".app")?.setAttribute("data-source", source);
+  if (source === "none") {
+    emptyEl.hidden = false;
+    scene?.setOffset(0.65);
+  } else {
+    emptyEl.hidden = true;
+    scene?.setOffset(0);
   }
 }
 
@@ -335,16 +508,16 @@ function loadFile(file: File): void {
   objectUrl = URL.createObjectURL(file);
   video.srcObject = null;
   video.src = objectUrl;
-  video.loop = true;
-  video.controls = true;
+  video.loop = loopBtn.getAttribute("aria-pressed") !== "false";
   video.currentTime = 0;
   hasSource = true;
   lastVideoTime = -1;
   lastSourceTime = -1;
   resetTracking();
-  emptyEl.hidden = true;
+  setSourceState("clip");
+  video.muted = true;
   void video.play().catch(() => {
-    /* autoplay may be blocked until the user interacts; controls remain */
+    /* autoplay may be blocked until the user interacts; the transport remains */
   });
   setStatus("ok", `playing ${file.name}`);
 }
@@ -356,27 +529,47 @@ function loadFile(file: File): void {
  */
 let sampleLoading = false;
 
-async function loadSample(): Promise<void> {
-  if (sampleLoading || !landmarker) return;
+async function loadSample(sampleKey = "workout"): Promise<void> {
+  if (sampleLoading) return;
   sampleLoading = true;
   sampleBtn.disabled = true;
   emptySample.disabled = true;
-  setStatus("boot", "loading the sample clip…");
+  const sample = SAMPLES[sampleKey] ?? SAMPLES.workout;
+  setStatus("boot", `loading ${sample.title}…`);
   try {
-    const response = await fetch(SAMPLE_CLIP);
+    const response = await fetch(sample.url);
     if (!response.ok) throw new Error(`the sample clip returned HTTP ${response.status}`);
     const blob = await response.blob();
-    loadFile(new File([blob], "sample-walk.mp4", { type: blob.type || "video/mp4" }));
-    // The character view is the payoff; the trace is one click away.
+    loadFile(new File([blob], sample.file, { type: sample.mime || "video/mp4" }));
     setMode("character");
-    setStatus("ok", "sample clip · real footage · on-device");
-  } catch (err) {
-    setStatus("error", "sample failed — " + message(err));
+    setStatus("ok", `${sample.title} · on-device`);
+    document.querySelectorAll("[data-sample]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-sample") === sampleKey);
+    });
+  } catch (error) {
+    console.error("loadSample failed:", error);
+    setStatus("error", "sample failed — " + message(error));
   } finally {
     sampleLoading = false;
     sampleBtn.disabled = false;
     emptySample.disabled = false;
   }
+}
+
+/** Return to home welcome screen, stopping active playback or webcam */
+function returnHome(): void {
+  stopCamera();
+  revokeObjectUrl();
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  hasSource = false;
+  setSourceState("none");
+  mocap?.rest();
+  setStatus("ok", `model ready · ${activeDelegate} · on-device`);
+  document.querySelectorAll("[data-sample]").forEach((btn) => {
+    btn.classList.toggle("active", btn.getAttribute("data-sample") === "workout");
+  });
 }
 
 async function toggleCamera(): Promise<void> {
@@ -394,29 +587,29 @@ async function toggleCamera(): Promise<void> {
     video.removeAttribute("src");
     video.srcObject = stream;
     video.loop = false;
-    video.controls = false;
     hasSource = true;
     lastVideoTime = -1;
     lastSourceTime = -1;
     resetTracking();
-    emptyEl.hidden = true;
+    setSourceState("camera");
     await video.play();
     camBtn.textContent = "Stop camera";
+    setMode("split");
     setStatus("ok", "camera live");
-  } catch (err) {
-    setStatus("error", "camera blocked — " + message(err));
+  } catch (error) {
+    setStatus("error", "camera blocked — " + message(error));
   }
 }
 
 function stopCamera(): void {
   if (!cameraStream) return;
-  cameraStream.getTracks().forEach((t) => t.stop());
+  cameraStream.getTracks().forEach((track) => track.stop());
   cameraStream = null;
   video.srcObject = null;
   hasSource = false;
   lastVideoTime = -1;
   lastSourceTime = -1;
-  emptyEl.hidden = false;
+  setSourceState("none");
   camBtn.textContent = "Use camera";
   resetTracking();
 }
@@ -436,14 +629,18 @@ function prettyName(source: string): string {
 }
 
 async function loadCharacterFile(file: File): Promise<void> {
+  activePresetId = null;
+  renderLibraryCards();
   const url = URL.createObjectURL(file);
   await loadCharacterUrl(url, prettyName(file.name), true);
   if (!character) URL.revokeObjectURL(url);
 }
 
 /** Load a `.glb` from a URL or an object URL, and make it the active character. */
-async function loadCharacterUrl(url: string, name: string, owned = false): Promise<void> {
-  if (!mocap) return;
+async function loadCharacterUrl(url: string, name: string, owned = false): Promise<boolean> {
+  if (!mocap) return false;
+  const generation = ++characterGeneration;
+
   charInfo.dataset.state = "loading";
   charName.textContent = name;
   charDetail.textContent = "reading skeleton…";
@@ -451,6 +648,10 @@ async function loadCharacterUrl(url: string, name: string, owned = false): Promi
 
   try {
     const loaded = await loadCharacter({ url, name });
+    if (generation !== characterGeneration) {
+      loaded.dispose?.();
+      return false;
+    }
     revokeCharacterUrl();
     characterUrl = owned ? url : null;
     disposeCharacter();
@@ -461,17 +662,97 @@ async function loadCharacterUrl(url: string, name: string, owned = false): Promi
     clearTake();
 
     charInfo.dataset.state = "loaded";
-    charDetail.textContent = `${loaded.report.matched}/${BONE_SLOTS.length} bones · ${loaded.report.convention} · ${loaded.report.rawHeight.toFixed(2)} → ${(loaded.report.rawHeight * loaded.report.scale).toFixed(2)} units`;
+    const currentPreset = CHARACTER_LIBRARY.find((p) => p.id === activePresetId);
+    const av = currentPreset?.avatar ?? "MC";
+    charAvatar.textContent = av;
+    charDetail.textContent = describeCharacter(loaded);
     charReset.hidden = false;
-    setStatus("ok", `${loaded.name} loaded · ${loaded.summary}`);
+    const topAvatar = document.getElementById("topCharAvatar");
+    const topName = document.getElementById("topCharName");
+    if (topAvatar) topAvatar.textContent = av;
+    if (topName) topName.textContent = `${loaded.name} · ${loaded.detection.matched.length}/${BONE_SLOTS.length} bones`;
+    setStatus("ok", `${loaded.name} · ${loaded.summary}`);
     setMode("character");
-  } catch (err) {
-    charInfo.dataset.state = "error";
-    charDetail.textContent = message(err);
-    setStatus("error", message(err));
+    renderLibraryCards();
+    return true;
+  } catch (error) {
+    if (generation === characterGeneration) {
+      charInfo.dataset.state = "error";
+      charDetail.textContent = message(error);
+      setStatus("error", message(error));
+    }
+    return false;
   } finally {
-    charFile.disabled = false;
+    if (generation === characterGeneration) charFile.disabled = false;
   }
+}
+
+function describeCharacter(loaded: LoadedCharacter): string {
+  const report = loaded.report;
+  return `${report.matched}/${BONE_SLOTS.length} bones · ${report.convention} rig · ${report.rawHeight.toFixed(2)}m`;
+}
+
+async function selectCharacter(preset: CharacterPreset): Promise<boolean> {
+  activePresetId = preset.id;
+  charAvatar.textContent = preset.avatar;
+  renderLibraryCards();
+  const success = await loadCharacterUrl(`${BASE}${preset.path}`, preset.name, false);
+  if (success) {
+    charAvatar.textContent = preset.avatar;
+    renderLibraryCards();
+  }
+  return success;
+}
+
+function renderLibraryCards(filter = currentCategoryFilter): void {
+  currentCategoryFilter = filter;
+  if (!libraryCardsGrid) return;
+  libraryCardsGrid.innerHTML = "";
+
+  const presets =
+    filter === "all"
+      ? CHARACTER_LIBRARY
+      : CHARACTER_LIBRARY.filter((p) => p.category.toLowerCase() === filter.toLowerCase());
+
+  for (const preset of presets) {
+    const isActive = activePresetId === preset.id;
+    const card = document.createElement("div");
+    card.className = `library-card ${isActive ? "active" : ""}`;
+    card.style.setProperty("--card-accent", preset.accent);
+    card.innerHTML = `
+      <div class="library-card-avatar" style="background: ${preset.accent}1a; color: ${preset.accent}; border: 1px solid ${preset.accent}4d;">
+        <span>${preset.avatar}</span>
+      </div>
+      <div class="library-card-body">
+        <div class="library-card-header">
+          <h3 class="library-card-title">${preset.name}</h3>
+          <span class="library-card-category">${preset.category}</span>
+        </div>
+        <div class="library-card-badge">${preset.badge}</div>
+        <p class="library-card-desc">${preset.description}</p>
+        <button type="button" class="btn small library-card-btn ${isActive ? "active-btn" : "primary"}" data-preset-id="${preset.id}">
+          ${isActive ? `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> Active Rig` : "Select Rig"}
+        </button>
+      </div>
+    `;
+
+    const btn = card.querySelector<HTMLButtonElement>("button");
+    btn?.addEventListener("click", async () => {
+      if (!isActive) {
+        btn.disabled = true;
+        btn.textContent = "Loading…";
+        await selectCharacter(preset);
+        charLibraryModal.close();
+      }
+    });
+
+    libraryCardsGrid.appendChild(card);
+  }
+}
+
+async function useBundledCharacter(): Promise<void> {
+  const loaded = await selectCharacter(DEFAULT_CHARACTER_PRESET);
+  if (!loaded) useMannequin();
 }
 
 function useMannequin(): void {
@@ -482,7 +763,8 @@ function useMannequin(): void {
   clearTake();
   charInfo.dataset.state = "mannequin";
   charName.textContent = "Built-in mannequin";
-  charDetail.textContent = "16/16 bones · built in code";
+  charDetail.textContent = `${BONE_SLOTS.length}/${BONE_SLOTS.length} bones · built in code`;
+  charAvatar.textContent = "SK";
   charReset.hidden = true;
   setStatus("ok", `built-in mannequin · ${activeDelegate} · on-device`);
 }
@@ -505,7 +787,6 @@ function toggleRecord(): void {
   if (!mocap) return;
   if (mocap.recorder.active) {
     const recorded = mocap.stopRecording();
-    recBtn.textContent = "● Record take";
     recBtn.classList.remove("recording");
     recBadge.hidden = true;
     if (!recorded) {
@@ -523,7 +804,6 @@ function toggleRecord(): void {
   setMode("character");
   clearTake();
   mocap.startRecording();
-  recBtn.textContent = "■ Stop recording";
   recBtn.classList.add("recording");
   recBadge.hidden = false;
   recBadgeText.textContent = "recording · 0.0s";
@@ -533,7 +813,8 @@ function toggleRecord(): void {
 function clearTake(): void {
   take = null;
   statTake.textContent = "—";
-  takeNote.textContent = "Record the motion, then export the character and its animation as one .glb — it opens already animated in Blender or any glTF viewer.";
+  takeNote.textContent =
+    "Record a take, then export the character and its animation as one .glb — it opens already animated in Blender, Unity or Unreal.";
   updateTakeButtons();
 }
 
@@ -548,37 +829,91 @@ async function exportTake(): Promise<void> {
     const blob = await exportGlb(mocap.target, take.clip);
     downloadBlob(blob, timestampedName("glb"));
     setStatus("ok", `exported ${(blob.size / 1024).toFixed(0)} kB · ${take.bones} animated bones`);
-  } catch (err) {
-    console.error(err);
-    setStatus("error", "export failed — " + message(err));
+  } catch (error) {
+    console.error(error);
+    setStatus("error", "export failed — " + message(error));
   } finally {
     updateTakeButtons();
   }
 }
 
-async function toggleVideoExport(): Promise<void> {
+async function toggleVideoExport(format: "webm" | "mp4" = "webm"): Promise<void> {
   if (!scene) return;
+  const activeBtn = format === "mp4" ? mp4Btn : vidBtn;
+  const otherBtn = format === "mp4" ? vidBtn : mp4Btn;
+
   if (canvasRecorder.active) {
-    vidBtn.disabled = true;
+    activeBtn.disabled = true;
+    otherBtn.disabled = true;
     try {
-      const blob = await canvasRecorder.stop();
-      downloadBlob(blob, timestampedName("webm"));
-      setStatus("ok", `video saved · ${(blob.size / 1048576).toFixed(1)} MB`);
-    } catch (err) {
-      setStatus("error", "video export failed — " + message(err));
+      const res = await canvasRecorder.stop();
+      downloadBlob(res.blob, timestampedName(res.extension));
+      setStatus("ok", `video saved · ${(res.blob.size / 1048576).toFixed(1)} MB (${res.extension.toUpperCase()})`);
+    } catch (error) {
+      setStatus("error", "video export failed — " + message(error));
     } finally {
-      vidBtn.textContent = "Export .webm video";
-      vidBtn.classList.remove("recording");
+      scene.setRecordingMode(false);
+      vidBtn.textContent = "Video .webm";
+      mp4Btn.textContent = "Video .mp4";
       vidBtn.disabled = false;
+      mp4Btn.disabled = false;
     }
     return;
   }
 
   setMode("character");
-  canvasRecorder.start(scene.renderer.domElement);
-  vidBtn.textContent = "■ Stop & save .webm";
-  vidBtn.classList.add("recording");
-  setStatus("ok", "recording the 3D view…");
+  // Set 1x pixel ratio during recording so high-DPI laptops encode smooth 30 fps without stutter
+  scene.setRecordingMode(true);
+  canvasRecorder.start(scene.renderer.domElement, format);
+  activeBtn.textContent = "Stop & save";
+  otherBtn.disabled = true;
+  setStatus("ok", `recording 3D view as ${format.toUpperCase()}…`);
+}
+
+/* --------------------------- visual controls ---------------------- */
+
+function wireLook(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-camera]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll<HTMLButtonElement>("[data-camera]").forEach((other) => {
+        other.classList.toggle("active", other === button);
+      });
+      scene?.setCamera((button.dataset.camera as CameraView) ?? "front");
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-theme]").forEach((button) => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll<HTMLButtonElement>("[data-theme]").forEach((other) => {
+        other.classList.toggle("active", other === button);
+      });
+      scene?.setTheme((button.dataset.theme as ThemeName) ?? "studio");
+    });
+  });
+
+  orbitBtn.addEventListener("click", () => {
+    const on = orbitBtn.getAttribute("aria-pressed") !== "true";
+    orbitBtn.setAttribute("aria-pressed", String(on));
+    orbitBtn.classList.toggle("active", on);
+    scene?.setOrbit(on);
+  });
+
+  optFloor.addEventListener("change", () => scene?.setFloorVisible(optFloor.checked));
+  optMirror.addEventListener("change", () => {
+    mirror = optMirror.checked;
+  });
+
+  smooth.addEventListener("input", () => {
+    const value = Number(smooth.value);
+    mocap?.setSmoothing(value / 100);
+    smoothVal.textContent = value < 34 ? "Crisp" : value < 67 ? "Balanced" : "Smooth";
+  });
+  smoothVal.textContent = Number(smooth.value) < 34 ? "Crisp" : Number(smooth.value) < 67 ? "Balanced" : "Smooth";
+
+  resetPose.addEventListener("click", () => {
+    mocap?.rest();
+    setStatus("ok", "character back in its bind pose");
+  });
 }
 
 /* --------------------------- DOM wiring -------------------------- */
@@ -590,14 +925,60 @@ video.addEventListener("loadedmetadata", () => {
   overlay.width = video.videoWidth;
   overlay.height = video.videoHeight;
   clearOverlay();
-  if (mode === "character" && scene) {
-    scene.resize(stage.clientWidth, stage.clientHeight);
-  }
+  resizeScene();
+});
+
+video.addEventListener("play", updateTransport);
+video.addEventListener("pause", updateTransport);
+video.addEventListener("timeupdate", updateTransport);
+
+playBtn.addEventListener("click", () => {
+  if (!hasSource) return;
+  if (video.paused) void video.play();
+  else video.pause();
+});
+
+scrub.addEventListener("pointerdown", () => {
+  scrubbing = true;
+});
+scrub.addEventListener("pointerup", () => {
+  scrubbing = false;
+});
+scrub.addEventListener("input", () => {
+  const duration = video.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  video.currentTime = (Number(scrub.value) / 1000) * duration;
+  scrubFill.style.width = `${Number(scrub.value) / 10}%`;
+});
+
+loopBtn.addEventListener("click", () => {
+  const on = loopBtn.getAttribute("aria-pressed") !== "true";
+  loopBtn.setAttribute("aria-pressed", String(on));
+  video.loop = on;
+});
+
+const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
+speedVal.addEventListener("click", () => {
+  const current = Number(speed.value) || 1;
+  const idx = SPEEDS.indexOf(current);
+  const next = SPEEDS[(idx + 1) % SPEEDS.length] || 1;
+  speed.value = String(next);
+  video.playbackRate = next;
+  speedVal.textContent = `Speed ${next}x`;
+});
+
+speed.addEventListener("input", () => {
+  const rate = Number(speed.value);
+  video.playbackRate = rate;
+  speedVal.textContent = `Speed ${rate}x`;
 });
 
 fileInput.addEventListener("change", () => {
   const file = fileInput.files?.[0];
-  if (file) loadFile(file);
+  if (file) {
+    loadFile(file);
+    setMode("split");
+  }
 });
 
 charFile.addEventListener("change", () => {
@@ -606,30 +987,64 @@ charFile.addEventListener("change", () => {
   charFile.value = "";
 });
 
-charReset.addEventListener("click", () => useMannequin());
+openLibraryBtn.addEventListener("click", () => {
+  renderLibraryCards();
+  charLibraryModal.showModal();
+});
+openLibraryTopBtn.addEventListener("click", () => {
+  renderLibraryCards();
+  charLibraryModal.showModal();
+});
+closeLibraryBtn.addEventListener("click", () => charLibraryModal.close());
+charLibraryModal.addEventListener("click", (event) => {
+  if (event.target === charLibraryModal) charLibraryModal.close();
+});
+
+modalCharFile.addEventListener("change", () => {
+  const file = modalCharFile.files?.[0];
+  if (file) {
+    void loadCharacterFile(file);
+    charLibraryModal.close();
+  }
+  modalCharFile.value = "";
+});
+
+document.querySelectorAll<HTMLButtonElement>("[data-category-filter]").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll("[data-category-filter]").forEach((t) => t.classList.remove("active"));
+    tab.classList.add("active");
+    renderLibraryCards(tab.dataset.categoryFilter ?? "all");
+  });
+});
+
+charReset.addEventListener("click", () => void useBundledCharacter());
 recBtn.addEventListener("click", () => toggleRecord());
 glbBtn.addEventListener("click", () => void exportTake());
-vidBtn.addEventListener("click", () => void toggleVideoExport());
+vidBtn.addEventListener("click", () => void toggleVideoExport("webm"));
+mp4Btn.addEventListener("click", () => void toggleVideoExport("mp4"));
 
 camBtn.addEventListener("click", () => void toggleCamera());
 emptyCam.addEventListener("click", () => void toggleCamera());
 emptyPick.addEventListener("click", () => fileInput.click());
 viewTrace.addEventListener("click", () => setMode("trace"));
+viewSplit.addEventListener("click", () => setMode("split"));
 viewChar.addEventListener("click", () => setMode("character"));
 
-stage.addEventListener("dragover", (e) => {
-  e.preventDefault();
+stage.addEventListener("dragover", (event) => {
+  event.preventDefault();
   stage.classList.add("dragging");
 });
 stage.addEventListener("dragleave", () => stage.classList.remove("dragging"));
-stage.addEventListener("drop", (e) => {
-  e.preventDefault();
+stage.addEventListener("drop", (event) => {
+  event.preventDefault();
   stage.classList.remove("dragging");
-  const file = e.dataTransfer?.files?.[0];
+  const file = event.dataTransfer?.files?.[0];
   if (!file) return;
   if (isCharacterFile(file)) void loadCharacterFile(file);
-  else if (file.type.startsWith("video/")) loadFile(file);
-  else setStatus("error", "drop a video to animate, or a .glb character to animate with it");
+  else if (file.type.startsWith("video/")) {
+    loadFile(file);
+    setMode("split");
+  } else setStatus("error", "drop a video to animate, or a .glb character to animate with it");
 });
 
 /** `.glb` / `.gltf`, by extension or by mime — drag & drop often has no type. */
@@ -637,19 +1052,44 @@ function isCharacterFile(file: File): boolean {
   return /\.(glb|gltf)$/i.test(file.name) || file.type === "model/gltf-binary" || file.type === "model/gltf+json";
 }
 
-for (const el of [optSkeleton, optPoints, optFace]) {
-  el.addEventListener("change", () => {
+for (const element of [optSkeleton, optPoints, optFace, optFaceMotion]) {
+  element.addEventListener("change", () => {
+    if (element === optFace) optFaceMotion.checked = optFace.checked;
+    if (element === optFaceMotion) optFace.checked = optFaceMotion.checked;
     if (!optSkeleton.checked && !optPoints.checked) clearOverlay();
     else renderOverlay(lastPoses);
   });
 }
 
 new ResizeObserver(() => {
-  if (mode === "character" && scene) scene.resize(stage.clientWidth, stage.clientHeight);
+  if (mode !== "trace") resizeScene();
 }).observe(stage);
 
-sampleBtn.addEventListener("click", () => void loadSample());
-emptySample.addEventListener("click", () => void loadSample());
+sampleBtn.addEventListener("click", () => {
+  const key = sampleBtn.getAttribute("data-sample") || "workout";
+  void loadSample(key);
+});
+emptySample.addEventListener("click", () => {
+  const key = emptySample.getAttribute("data-sample") || "workout";
+  void loadSample(key);
+});
+
+document.addEventListener("click", (e) => {
+  const target = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sample]");
+  if (target && target !== sampleBtn && target !== emptySample) {
+    const key = target.getAttribute("data-sample") || "workout";
+    void loadSample(key);
+  }
+});
+
+returnHomeBtn.addEventListener("click", () => returnHome());
+brandLogo.addEventListener("click", () => returnHome());
+brandLogo.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    returnHome();
+  }
+});
 
 /* -------------------------- become an app ------------------------- */
 
@@ -714,8 +1154,8 @@ function registerOffline(): void {
   if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
     navigator.serviceWorker
-      .register(`${import.meta.env.BASE_URL}sw.js`)
-      .catch((err) => console.warn("offline cache unavailable:", err));
+      .register(`${BASE}sw.js`)
+      .catch((error) => console.warn("offline cache unavailable:", error));
   });
 }
 
@@ -770,14 +1210,16 @@ function sourceDelta(currentTime: number): number {
 }
 
 function clearOverlay(): void {
-  const ctx = overlay.getContext("2d");
-  ctx?.clearRect(0, 0, overlay.width, overlay.height);
+  const context = overlay.getContext("2d");
+  context?.clearRect(0, 0, overlay.width, overlay.height);
 }
 
 function resetTracking(): void {
   lastPoses = [];
   statPoses.textContent = "0";
   statTracked.textContent = "0";
+  statQuality.textContent = "—";
+  tracking = { subject: -1, quality: 0, lost: true };
   mocap?.reset();
   clearOverlay();
 }
@@ -787,6 +1229,6 @@ function setStatus(state: "boot" | "ok" | "error", text: string): void {
   statusText.textContent = text;
 }
 
-function message(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

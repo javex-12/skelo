@@ -20,9 +20,26 @@ const page = await context.newPage();
 page.setDefaultTimeout(180000);
 page.setDefaultNavigationTimeout(180000);
 
+// The pose runtime phones home its own usage counters to an endpoint of its
+// own (`odml.pa.googleapis.com`). Nothing in the app asks for it and it has no
+// bearing on whether the offline build works, but it fails loudly once the
+// network is cut — and which run it happens on depends on when the runtime's
+// timer fires, so counting it as an app failure makes this check flaky rather
+// than strict. Each telemetry failure excuses exactly one such console message,
+// so a genuine missing app resource is still caught.
+let telemetryFailures = 0;
+page.on("requestfailed", (request) => {
+  if (new URL(request.url()).host === "odml.pa.googleapis.com") telemetryFailures++;
+});
+
 const errors = [];
 page.on("console", (m) => {
-  if (m.type() === "error" && !/^INFO:/.test(m.text())) errors.push(m.text());
+  if (m.type() !== "error" || /^INFO:/.test(m.text())) return;
+  if (/ERR_INTERNET_DISCONNECTED/.test(m.text()) && telemetryFailures > 0) {
+    telemetryFailures--;
+    return;
+  }
+  errors.push(m.text());
 });
 page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
 

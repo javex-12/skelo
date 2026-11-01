@@ -116,37 +116,57 @@ export async function exportGlb(target: PoseTarget, clip: THREE.AnimationClip): 
   return new Blob([result], { type: "model/gltf-binary" });
 }
 
-const VIDEO_TYPES = [
-  "video/webm;codecs=vp9",
-  "video/webm;codecs=vp8",
-  "video/webm",
+const MP4_TYPES = [
+  "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+  "video/mp4;codecs=avc1",
   "video/mp4",
 ];
 
-/** Records the 3D canvas to a video file, so a clip can be shared as-is. */
+const WEBM_TYPES = [
+  "video/webm;codecs=vp9",
+  "video/webm;codecs=vp8",
+  "video/webm",
+];
+
+export interface VideoExportResult {
+  blob: Blob;
+  mimeType: string;
+  extension: "mp4" | "webm";
+}
+
+/** Records the 3D canvas to a video file (MP4 or WebM), so a clip can be shared as-is. */
 export class CanvasRecorder {
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
+  private chosenFormat: "mp4" | "webm" = "webm";
 
   static supported(canvas: HTMLCanvasElement): boolean {
     return (
       typeof MediaRecorder !== "undefined" &&
       typeof canvas.captureStream === "function" &&
-      VIDEO_TYPES.some((type) => MediaRecorder.isTypeSupported(type))
+      [...WEBM_TYPES, ...MP4_TYPES].some((type) => MediaRecorder.isTypeSupported(type))
     );
+  }
+
+  static isMp4Supported(): boolean {
+    return typeof MediaRecorder !== "undefined" && MP4_TYPES.some((type) => MediaRecorder.isTypeSupported(type));
   }
 
   get active(): boolean {
     return this.recorder?.state === "recording";
   }
 
-  start(canvas: HTMLCanvasElement): void {
-    const mimeType = VIDEO_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+  start(canvas: HTMLCanvasElement, format: "webm" | "mp4" = "webm"): void {
+    const list = format === "mp4" ? [...MP4_TYPES, ...WEBM_TYPES] : [...WEBM_TYPES, ...MP4_TYPES];
+    const mimeType = list.find((type) => MediaRecorder.isTypeSupported(type));
+    const isMp4 = mimeType?.startsWith("video/mp4") ?? false;
+    this.chosenFormat = isMp4 ? "mp4" : "webm";
+
     const stream = canvas.captureStream(30);
     this.chunks = [];
     this.recorder = new MediaRecorder(stream, {
       ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 6_000_000,
+      videoBitsPerSecond: 2_500_000,
     });
     this.recorder.ondataavailable = (event) => {
       if (event.data.size > 0) this.chunks.push(event.data);
@@ -154,12 +174,18 @@ export class CanvasRecorder {
     this.recorder.start(250);
   }
 
-  stop(): Promise<Blob> {
+  stop(): Promise<VideoExportResult> {
     const recorder = this.recorder;
     if (!recorder) return Promise.reject(new Error("not recording"));
+    const format = this.chosenFormat;
     return new Promise((resolve, reject) => {
       recorder.onstop = () => {
-        resolve(new Blob(this.chunks, { type: recorder.mimeType || "video/webm" }));
+        const mimeType = recorder.mimeType || (format === "mp4" ? "video/mp4" : "video/webm");
+        resolve({
+          blob: new Blob(this.chunks, { type: mimeType }),
+          mimeType,
+          extension: format,
+        });
         this.chunks = [];
         this.recorder = null;
       };

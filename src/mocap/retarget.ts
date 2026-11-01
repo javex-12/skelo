@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { Vec3 } from "./filter";
-import { dir, type Joints } from "./pose";
+import { dir, type Joints, type JointVisibility } from "./pose";
 import { SLOT_ORDER, SLOTS, type BoneSlot } from "./skeleton";
 
 /**
@@ -12,7 +12,12 @@ export interface PoseTarget {
   readonly root: THREE.Object3D;
   /** Bones by slot, used for recording and export. */
   readonly bones: Partial<Record<BoneSlot, THREE.Object3D>>;
-  applyPose(joints: Joints): void;
+  applyPose(joints: Joints, visibility?: JointVisibility): void;
+  /**
+   * Return every bone to its bind pose. Used when a clip is cleared, and by the
+   * idle animation before any video is loaded.
+   */
+  rest?(): void;
   /**
    * Which way a bone currently points, in scene space. Diagnostics only — the
    * end-to-end tests use it to check the retarget against the video's joints.
@@ -158,33 +163,94 @@ export class Retargeter {
     return this.restDir[slot].clone().applyQuaternion(delta).applyQuaternion(rootWorld);
   }
 
-  applyPose(joints: Joints): void {
+  /**
+   * Put every bone back where the model was authored. The retargeter writes
+   * absolute local rotations, so restoring the copies taken at load time is
+   * enough — no inverse solve, no drift.
+   */
+  rest(): void {
+    for (const slot of this.present) {
+      this.bones[slot].quaternion.copy(this.localQuat[slot]);
+    }
+  }
+
+  applyPose(joints: Joints, visibility?: JointVisibility): void {
     const qRootInv = this.orientation.clone().invert();
     const worldQuat = {} as Record<BoneSlot, THREE.Quaternion>;
 
-    // The root is not aimed at a joint direction: it takes the *torso* frame,
-    // built from the hip axis and the hips→chest axis. That is what makes the
-    // whole body lean and twist with the person in the video.
-    const torso = qRootInv.clone().multiply(torsoQuat(joints)).multiply(this.orientation);
-    const hipsDesired = torso.multiply(this.bindWorldQuat.hips);
-    this.bones.hips.quaternion.copy(this.parentFrame("hips", worldQuat).invert().multiply(hipsDesired));
-    worldQuat.hips = hipsDesired;
+    // Half-body / seated detection:
+    // Only engage resting legs if lower body is genuinely absent (seated webcam framing, visibility < 0.20).
+    const hasLegs = visibility
+      ? visibility.kneeLeft > 0.20 ||
+        visibility.kneeRight > 0.20 ||
+        visibility.ankleLeft > 0.20 ||
+        visibility.ankleRight > 0.20
+      : true;
+
+    const hipsReliable = visibility
+      ? visibility.hipLeft > 0.20 || visibility.hipRight > 0.20
+      : true;
+
+    // When sitting down, hips may be below desk level; derive torso orientation from shoulders
+    const rawTorso = hipsReliable ? torsoQuat(joints) : torsoQuatFromShoulders(joints);
+    const torso = qRootInv
+      .clone()
+      .multiply(dampTilt(rawTorso))
+      .multiply(this.orientation);
+
+    if (hipsReliable) {
+      const hipsDesired = torso.multiply(this.bindWorldQuat.hips);
+      this.bones.hips.quaternion.copy(this.parentFrame("hips", worldQuat).invert().multiply(hipsDesired));
+      worldQuat.hips = hipsDesired;
+    } else {
+      this.bones.hips.quaternion.copy(this.localQuat.hips);
+      worldQuat.hips = this.parentFrame("hips", worldQuat).multiply(this.localQuat.hips);
+    }
 
     for (const slot of this.present) {
       if (slot === "hips") continue;
 
       const parent = this.parentFrame(slot, worldQuat);
-      const aim = SLOTS[slot].aim;
+
+      // If lower body is not visible (seated / bust webcam framing), hold legs in neutral resting pose
+      const isLegSlot =
+        slot === "thighL" ||
+        slot === "shinL" ||
+        slot === "footL" ||
+        slot === "thighR" ||
+        slot === "shinR" ||
+        slot === "footR";
+
+      if (!hasLegs && isLegSlot) {
+        this.bones[slot].quaternion.copy(this.localQuat[slot]);
+        worldQuat[slot] = parent.clone().multiply(this.localQuat[slot]);
+        continue;
+      }
+
+      let aim = SLOTS[slot].aim;
+      if (!aim && (slot === "handL" || slot === "handR") && visibility && this.restDir[slot]) {
+        const side = slot === "handL" ? "Left" : "Right";
+        const vis = visibility[`hand${side}`];
+        if (vis !== undefined && vis > 0.25) {
+          aim = slot === "handL" ? ["wristLeft", "handLeft"] : ["wristRight", "handRight"];
+        }
+      }
 
       if (!aim) {
-        // Hands and heads: no joint pair can orient them, so they ride the parent.
+        // Hands and heads: when no joint pair is active, they ride the parent.
         this.bones[slot].quaternion.copy(this.localQuat[slot]);
         worldQuat[slot] = parent.clone().multiply(this.localQuat[slot]);
         continue;
       }
 
       const world = jointDirection(joints, aim[0], aim[1]).applyQuaternion(qRootInv);
-      const delta = new THREE.Quaternion().setFromUnitVectors(this.restDir[slot], world);
+      const delta = safeAimDelta(this.restDir[slot], world, MAX_AIM_ANGLE[slot]);
+      // The spine and neck are built from landmarks that are close together and
+      // often occluded, so their angles are the least trustworthy in the pose.
+      // Damping the delta keeps the motion while stopping the torso from
+      // hunching and the head from twisting off the shoulders.
+      const damping = AIM_DAMPING[slot] ?? 1;
+      if (damping < 1) delta.slerp(IDENTITY, 1 - damping);
       const desired = delta.multiply(this.bindWorldQuat[slot]);
       this.bones[slot].quaternion.copy(parent.clone().invert().multiply(desired));
       worldQuat[slot] = desired;
@@ -221,10 +287,138 @@ export function orientationFrom(x: THREE.Vector3, up: THREE.Vector3): THREE.Quat
   return new THREE.Quaternion().setFromRotationMatrix(m).invert();
 }
 
+const PITCH_DAMPING = 0.55;
+const ROLL_DAMPING = 0.35;
+/**
+ * Yaw damping for the torso frame. Damps monocular hip-depth noise on walking strides
+ * (keeps phantom yaw <= 30°), keeping the torso solidly facing forward.
+ */
+const YAW_DAMPING = 0.25;
+const IDENTITY = new THREE.Quaternion();
+const tiltEuler = new THREE.Euler();
+
+/**
+ * Maximum rotation angle (radians) a single bone's aim delta can produce.
+ * Guards against `setFromUnitVectors` flipping 180° when the rest direction and
+ * the target direction are nearly antiparallel — something that happens when
+ * MediaPipe's depth estimate pushes a landmark behind the shoulder plane.
+ */
+const MAX_AIM_ANGLE: Partial<Record<BoneSlot, number>> = {
+  chest:  Math.PI / 4,      // 45° (allows natural spine flexion)
+  neck:   Math.PI / 4,      // 45°
+  thighL: Math.PI * 0.75,   // 135° (allows full deep squats)
+  thighR: Math.PI * 0.75,   // 135°
+  shinL:  Math.PI * 0.88,   // 158° (allows deep knee flexion)
+  shinR:  Math.PI * 0.88,   // 158°
+  handL:  Math.PI * 0.6,    // 108° (allows wrist bend and folded hands)
+  handR:  Math.PI * 0.6,    // 108°
+};
+
+/**
+ * How much of each spine bone's measured angle to keep.
+ *
+ * Limbs get 1: an elbow is a long, visible joint line, and copying it is the
+ * whole point. The chest and neck keep enough rotation to naturally flex while
+ * preventing extreme landmark noise from hunching the torso.
+ */
+const AIM_DAMPING: Partial<Record<BoneSlot, number>> = {
+  chest: 0.5,
+  neck: 0.35,
+};
+
+/**
+ * Hips and shoulders are two noisy 2D points each, so the torso frame they build
+ * picks up pitch and roll from landmark jitter and camera perspective.
+ *
+ * Yaw from the hip axis is also damped, because the Z component of each hip
+ * landmark is a monocular depth guess — a walking stride shifts one hip forward
+ * and the other back, producing a phantom 60° yaw that does not exist in the
+ * real footage.
+ */
+function dampTilt(quaternion: THREE.Quaternion): THREE.Quaternion {
+  tiltEuler.setFromQuaternion(quaternion, "YXZ");
+  tiltEuler.x *= PITCH_DAMPING;
+  const yawMag = Math.abs(tiltEuler.y);
+  // Smoothly scale yaw damping between frontal stability (0.25) and profile turning (0.92)
+  // without binary threshold steps that cause twitching.
+  const t = Math.min(1, Math.max(0, (yawMag - 0.22) / 0.35));
+  const yawDamp = YAW_DAMPING + (0.92 - YAW_DAMPING) * t;
+  tiltEuler.y *= yawDamp;
+  tiltEuler.z *= ROLL_DAMPING;
+  return quaternion.setFromEuler(tiltEuler);
+}
+
+/**
+ * Compute an aim-delta quaternion from `rest` to `target`, with two safety nets:
+ *
+ * 1. **Anti-parallel guard.** When `rest` and `target` are nearly opposite
+ *    (`dot < -0.95`), `setFromUnitVectors` picks an arbitrary half-turn axis
+ *    that flips the whole bone 180°. Instead, clamp to the maximum allowed
+ *    angle so the bone bends as far as it can without flipping.
+ *
+ * 2. **Optional angle clamp.** If `maxAngle` is given (radians), the rotation
+ *    is limited to that amount. This prevents anatomically impossible bends on
+ *    noisy spine and neck landmarks.
+ */
+function safeAimDelta(
+  rest: THREE.Vector3,
+  target: THREE.Vector3,
+  maxAngle?: number,
+): THREE.Quaternion {
+  const dot = rest.dot(target);
+
+  // Near-antiparallel: the shortest-arc quaternion is unstable.
+  if (dot < -0.95) {
+    const clamped = rest.clone().negate().lerp(rest, 0.05).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(rest, clamped);
+    if (maxAngle !== undefined) return clampQuatAngle(q, maxAngle);
+    return q;
+  }
+
+  const q = new THREE.Quaternion().setFromUnitVectors(rest, target);
+  if (maxAngle !== undefined) return clampQuatAngle(q, maxAngle);
+  return q;
+}
+
+/** Limit the rotation angle of a quaternion without changing its axis. */
+function clampQuatAngle(q: THREE.Quaternion, maxAngle: number): THREE.Quaternion {
+  const halfAngle = Math.acos(Math.min(1, Math.abs(q.w)));
+  if (halfAngle * 2 <= maxAngle) return q;
+  // Slerp toward identity to reduce the angle to the limit.
+  const t = 1 - maxAngle / (halfAngle * 2);
+  return q.slerp(IDENTITY, t);
+}
+
 function torsoQuat(joints: Joints): THREE.Quaternion {
-  const x = aimedDirection(toVector(joints.hipRight), toVector(joints.hipLeft));
+  const hipX = toVector(joints.hipLeft).sub(toVector(joints.hipRight));
+  const shX = toVector(joints.shoulderLeft).sub(toVector(joints.shoulderRight));
+  const shDepth = Math.abs(shX.z);
+  // Continuous smooth transition between forward stability and sideways orientation
+  const w = Math.min(1, Math.max(0, (shDepth - 0.08) / 0.14));
+  const zMult = 0.25 + 0.75 * w;
+  const xRaw = hipX.lerp(shX, 0.6 + 0.4 * w);
+  xRaw.z *= zMult;
+  const x = xRaw.normalize();
+  if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
+
   const yApprox = aimedDirection(toVector(joints.hips), toVector(joints.chest));
   const z = new THREE.Vector3().crossVectors(x, yApprox);
+  if (z.lengthSq() < 1e-8) z.set(0, 0, 1);
+  z.normalize();
+  const y = new THREE.Vector3().crossVectors(z, x).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+
+function torsoQuatFromShoulders(joints: Joints): THREE.Quaternion {
+  const shX = toVector(joints.shoulderLeft).sub(toVector(joints.shoulderRight));
+  const shDepth = Math.abs(shX.z);
+  const w = Math.min(1, Math.max(0, (shDepth - 0.08) / 0.14));
+  const zMult = 0.25 + 0.75 * w;
+  const xRaw = shX.clone();
+  xRaw.z *= zMult;
+  const x = xRaw.normalize();
+  if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
+  const z = new THREE.Vector3().crossVectors(x, new THREE.Vector3(0, 1, 0));
   if (z.lengthSq() < 1e-8) z.set(0, 0, 1);
   z.normalize();
   const y = new THREE.Vector3().crossVectors(z, x).normalize();
