@@ -495,11 +495,18 @@ function countVisible(pose: NormalizedLandmark[] | undefined): number {
 function renderOverlay(poses: NormalizedLandmark[][]): void {
   // Mirroring flips the picture, so the overlay has to flip with it.
   const shown = mirror ? poses.map((pose) => pose.map((p) => ({ ...p, x: 1 - p.x }))) : poses;
-  const tracked = drawPoses(overlay, shown, connections, {
-    skeleton: optSkeleton.checked,
-    points: optPoints.checked,
-    face: optFace.checked,
-  });
+  const videoAspect = video.videoWidth > 0 && video.videoHeight > 0 ? video.videoWidth / video.videoHeight : undefined;
+  const tracked = drawPoses(
+    overlay,
+    shown,
+    connections,
+    {
+      skeleton: optSkeleton.checked,
+      points: optPoints.checked,
+      face: optFace.checked,
+    },
+    videoAspect,
+  );
   if (shown.length > 0) statTracked.textContent = String(tracked);
 }
 
