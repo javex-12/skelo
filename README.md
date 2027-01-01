@@ -1,185 +1,186 @@
+# Skelo — Motion Capture Lab
+
+**Copy the motion in a video onto a 3D character. Runs fully in your browser, on your device, with no GPU and no account.**
+
+Skelo tracks a person in a video or live camera feed, fits a real 3D body pose to them, and retargets that motion onto a rigged humanoid. Record a take and export it as an animated `.glb` or a video.
+
 <p align="center">
-  <img src="docs/logo.png" alt="Skelo Logo" width="420" />
+  <img src="docs/screenshot-hero.jpg" alt="Skelo home screen" width="880" />
 </p>
 
-<h1 align="center">Skelo — Browser 3D Motion Capture Studio</h1>
-
 <p align="center">
-  <strong>Turn video movement into real-time 3D character animation — 100% inside your browser.</strong><br>
-  Zero server latency · Zero cloud subscription · 100% private on-device AI.
-</p>
-
-<p align="center">
-  <a href="#features"><img src="https://img.shields.io/badge/MediaPipe-Pose%20Landmarker-blue?logo=google" alt="MediaPipe"></a>
-  <a href="#architecture"><img src="https://img.shields.io/badge/Three.js-r170-black?logo=three.js" alt="Three.js"></a>
-  <a href="#run-it"><img src="https://img.shields.io/badge/TypeScript-5.6-blue?logo=typescript" alt="TypeScript"></a>
-  <a href="#run-it"><img src="https://img.shields.io/badge/Vite-6.0-646CFF?logo=vite" alt="Vite"></a>
-  <a href="#privacy"><img src="https://img.shields.io/badge/Privacy-100%25%20On--Device-success" alt="Privacy"></a>
-  <a href="#pwa"><img src="https://img.shields.io/badge/PWA-Offline%20Ready-orange" alt="PWA"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License"></a>
+  <img src="docs/screenshot-studio.jpg" alt="Skelo split view: video and 3D character" width="880" />
 </p>
 
 ---
 
-## 🎬 Live Studio Preview
+## Features
 
-<p align="center">
-  <img src="docs/screenshot-hero.jpg" alt="Skelo Motion Capture Studio Hero" width="850" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshot-studio.jpg" alt="Skelo Studio in Action" width="850" />
-</p>
-
-> 🎥 **Demo Video:** [Watch the real-time demo in action (MP4)](docs/demo.mp4) or test with the 5 bundled sample clips directly in the studio!
+- **2D-first 3D pose fitting.** Depth comes from fixed body proportions and time continuity, not from one noisy per-frame guess. See [How it works](#how-it-works).
+- **16-slot humanoid retargeting.** Works with the bundled characters, Mixamo, Ready Player Me and Blender rigs. Bone names are matched automatically.
+- **Three views.** Watch the tracked skeleton on the video, compare video and 3D side by side, or view only the 3D stage.
+- **On-device and offline.** Models run in the browser with MediaPipe and WebAssembly. Install it as an app and it works with no network.
+- **Live camera, upload, or samples.** Use the two bundled sample clips, drop in your own video, or use a webcam.
+- **Record and export.** Save a take as an animated `.glb` for Blender, Unity or Unreal, or as `.mp4` / `.webm` video.
+- **Stage and character tools.** Camera presets, stage themes, mirroring, smoothing, performance mode, and a character library.
 
 ---
 
-## ✨ Key Features
+## Quick start
 
-- ⚡ **Real-Time 33-Keypoint Body Tracking**: Powered by Google MediaPipe Vision WebAssembly running on GPU/WebGL (with graceful CPU fallback).
-- 🕺 **Production-Grade Humanoid Retargeting**: Automatically fits joint rotations onto 16-slot humanoid skeletons without manual IK rigging.
-- 📐 **Authentic 3D Perspective & Depth**: Monocular Z-depth projection with natural perspective foreshortening (44° FOV), interactive mouse/touch orbit, and zoom controls.
-- 🪑 **Seated & Half-Body WebCam Mode**: Automatically detects when knees/ankles are off-screen (e.g. sitting at a desk) and keeps legs stable in rest pose without distortion.
-- 🦘 **Smart Jump Elevation & Grounding**: Detects vertical hip/ankle lift and elevates the character dynamically, maintaining contact shadows and floor landing.
-- 🎭 **Curated 5-Character Library**: Ships with Michelle, Xbot Cyber, Tactical Soldier, Voltage Hero, and Vanguard.
-- 📤 **Multi-Format Export**:
-  - **Animated `.glb`**: Standard binary glTF with embedded keyframe tracks, ready to drop straight into **Blender, Unity, or Unreal Engine**.
-  - **Video `.mp4`**: High-bitrate H.264/AVC1 video recording of your 3D performance.
-  - **Video `.webm`**: Crisp VP8/VP9 web video recording.
-- 🔒 **100% Private & On-Device**: Video frames never leave your machine. No accounts, no subscriptions, no cloud metering.
-- 📱 **Installable Progressive Web App (PWA)**: Install directly from Chrome/Edge/Safari to your desktop or mobile home screen, running 100% offline.
-
----
-
-## 🚀 Quick Start (1 Minute)
-
-### Prerequisites
-- Node.js 18+ and npm
-
-### Installation
+Requirements: Node.js 18 or newer.
 
 ```bash
-# Clone the repository
-git clone https://github.com/cydercoder/skelo.git
+git clone https://github.com/javex-12/skelo.git
 cd skelo
-
-# Install dependencies
 npm install
-
-# Start the local development server
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser. Click any of the **Test Clips** (Workout, Karate, Dance, Burpees, Walk) or press **Live Cam** to test your own movement!
+Open the local address that Vite prints (normally `http://localhost:5173`).
 
-### Building for Production
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the development server. |
+| `npm run build` | Type-check and build the static site into `dist/`. |
+| `npm run preview` | Serve the production build locally. |
+| `npm test` | Run the unit tests with Vitest. |
+| `npm run typecheck` | Run the TypeScript check only. |
+
+The build output in `dist/` is static and can be hosted on any static host.
+
+---
+
+## Using Skelo
+
+1. **Pick a source.** Choose a sample clip, upload a video, or turn on the live camera. A single person in the frame works best.
+2. **Pick a character.** Open **Characters** to choose a bundled rig, or load your own `.glb`.
+3. **Choose a view.** **Video** shows the detected skeleton over the video. **Split** shows the video and the character together. **3D** shows only the stage.
+4. **Tune if needed.** Use the right panel for camera angle, stage theme, floor/grid, mirroring, joint smoothing, performance mode and overlay options.
+5. **Record and export.** Press **Record take**, play the clip, press it again, then export an animated `.glb` or a video.
+
+**Tips**
+
+- Keep the whole body in frame. If the legs are out of frame, Skelo holds the legs steady instead of guessing.
+- Smoothing removes jitter but adds a little lag. Fast clips look best with lower smoothing.
+- Use **Low** performance mode on slow machines. The pose model and renderer will use less GPU and fewer pixels.
+
+---
+
+## How it works
+
+```
+ video / camera
+      │
+      ▼
+ MediaPipe Pose Landmarker (WASM)  ──►  33 2D points + metric 3D hint
+      │
+      ▼
+ One Euro filter                   ──►  steady 2D points
+      │
+      ▼
+ PoseFitter (src/mocap/fit.ts)     ──►  3D joints on fixed body lengths
+      │
+      ▼
+ Retargeter (src/mocap/retarget.ts)──►  bone rotations of the character
+      │
+      ▼
+ Three.js stage  ──►  screen, recorded take, .glb / video export
+```
+
+### 2D-first 3D fitting
+
+A single camera cannot measure depth directly. Skelo therefore treats the 2D joints as the truth and solves depth with three rules, in the same spirit as monocular mocap fitting tools:
+
+1. **Fixed bone lengths.** Proportions are taken from MediaPipe's metric body model and shared across frames.
+2. **Each joint stays on its camera ray.** A joint is placed on the line of sight through its 2D point, so the picture is matched exactly.
+3. **Depth follows time.** For each bone there are two possible depths. Skelo picks the one that continues the previous frame, steered by the metric body hint, then smooths depth along the ray.
+
+This is why a turned body gets a true 3D rotation: a shoulder line that looks short in the picture must be turned away from the camera. It also avoids the distorted, folded poses that come from trusting per-frame depth.
+
+The torso frame is built from the fitted shoulder axis and the hips-to-chest line. The head follows the ear midpoint, not the nose, so the head does not tip forward.
+
+### Other parts
+
+- **Smoothing:** a One Euro filter on the 2D points, plus depth smoothing in the fitter. The **Joint smoothing** slider changes the filter response.
+- **Retargeting:** every bone is aimed along its 3D joint direction, relative to the character's own bind pose. Hinges get a roll hint when a limb is bent. A straight limb keeps its previous roll to avoid spinning.
+- **Idle pose:** a relaxed standing pose, so characters wait naturally instead of showing a T-pose.
+- **Export:** recorded takes store bone rotations and root motion as an `AnimationClip`. The `.glb` export embeds that clip in the character model.
+
+---
+
+## Project structure
+
+```
+index.html              app shell and panels
+src/main.ts             app start-up, detection loop, UI wiring
+src/style.css           base layout styles
+src/theme.css           visual theme (colours, type, components)
+src/draw.ts             2D skeleton overlay on the video
+src/mocap/
+  landmarks.ts          MediaPipe landmark indices
+  pose.ts               landmark → joint helpers, idle standing pose
+  fit.ts                2D-first 3D pose fitter
+  filter.ts             One Euro filter
+  retarget.ts           bone retargeting solver
+  skeleton.ts           16-slot skeleton definition
+  rig.ts                built-in procedural character
+  character.ts          .glb loading, fitting and orientation
+  humanoid.ts           bone-name matching for loaded rigs
+  scene.ts              Three.js stage, lights, camera, themes
+  mocap.ts              per-frame pipeline and grounding
+  export.ts             take recording and .glb / canvas export
+  library.ts            bundled character list
+  *.test.ts             unit tests
+public/
+  characters/           bundled .glb characters
+  models/               MediaPipe pose models
+  wasm/                 MediaPipe runtime
+  samples/              sample clips and attribution
+  icons/, manifest      PWA assets
+e2e/                    browser checks for the sample, manifest and offline mode
+vite.config.ts          build config and offline service worker generator
+```
+
+---
+
+## Testing
 
 ```bash
-# Compile TypeScript and bundle production assets
-npm run build
-
-# Preview production build locally
-npx vite preview
-```
-
-The production output in `dist/` is completely static and deployable to Vercel, Netlify, Cloudflare Pages, or GitHub Pages.
-
----
-
-## ❓ What Do These Buttons Do?
-
-### 🔴 What Does "Record Take" Do?
-When you click **Record Take** (the red button in the bottom dock):
-1. Skelo begins sampling 3D bone orientation quaternions and root elevation at 60 FPS in sync with video playback or live camera feed.
-2. When you finish recording, you can export your motion in 3 versatile formats:
-   - **Rigged `.glb`**: Exports the 3D character mesh with the recorded animation embedded as an `AnimationClip`. Open this file in Blender, Unity, or Unreal, and your character will immediately start moving!
-   - **Video `.mp4`**: Exports an MP4 video of the 3D performance.
-   - **Video `.webm`**: Exports a WebM video of the 3D performance.
-
-### 📲 What Does "Install App" Do?
-Skelo is engineered as an offline-first Progressive Web App:
-- Clicking **Install App** installs Skelo onto your desktop (macOS, Windows, Linux) or mobile device (Android, iOS) as a standalone window without browser UI tabs or address bar.
-- The service worker precaches all WebAssembly binaries and neural network models, allowing Skelo to run **100% offline** without any internet connection.
-
----
-
-## 🧩 Architecture
-
-```
-                  ┌──────────────────────────────┐
-                  │   Input Video / Live Cam     │
-                  └──────────────┬───────────────┘
-                                 │
-                                 ▼
-                  ┌──────────────────────────────┐
-                  │ Google MediaPipe Vision WASM │  (33 3D Landmarks)
-                  └──────────────┬───────────────┘
-                                 │
-                                 ▼
-                  ┌──────────────────────────────┐
-                  │      One Euro Filter         │  (Adaptive Jitter Removal)
-                  └──────────────┬───────────────┘
-                                 │
-                                 ▼
-                  ┌──────────────────────────────┐
-                  │     Skeleton Retargeter      │  (Joint Angles → 16 Bones)
-                  └──────────────┬───────────────┘
-                                 │
-                                 ▼
-                  ┌──────────────────────────────┐
-                  │   Three.js 3D Studio Stage   │  (Lighting, Orbit, Shadows)
-                  └──────────────┬───────────────┘
-                                 │
-                 ┌───────────────┴───────────────┐
-                 ▼                               ▼
-       ┌───────────────────┐           ┌───────────────────┐
-       │   Animated .glb   │           │ Video .mp4 / .webm│
-       │ (Blender / Unity) │           │   (Social / Edit) │
-       └───────────────────┘           └───────────────────┘
-```
-
----
-
-## 🗂️ Character Library & Custom Models
-
-Skelo includes 5 professionally rigged humanoid models:
-1. **Michelle**: Urban modern human character with natural proportions (Mixamo rig).
-2. **Xbot Cyber**: High-contrast cybernetic android mannequin.
-3. **Tactical Soldier**: Combat operative with military gear and boots.
-4. **Voltage Hero**: Stylized superhero with high-top boots and armor.
-5. **Vanguard**: Armored futuristic vanguard model.
-
-### Bring Your Own Character (.glb)
-Drop any humanoid `.glb` or `.gltf` file directly onto the 3D canvas:
-- Compatible with **Mixamo, Ready Player Me, VRM, Unreal Engine, and Blender**.
-- Bone names are matched automatically across three confidence tiers (canonical names, proxies, and hierarchy heuristics).
-- Automatically refitted to stage height, floor-grounded, and oriented toward the camera.
-
----
-
-## 🧪 Testing
-
-Skelo comes with a comprehensive unit test suite:
-
-```bash
-# Run 46 unit tests with Vitest
 npm test
 ```
 
-Test coverage includes:
-- **Filtering**: One Euro filter convergence, low-jitter smoothing, state resets.
-- **Pose building**: Joint direction calculations, aspect ratio scaling, visibility checks.
-- **Bone matching**: Slot heuristics across Mixamo, Ready Player Me, VRM, DAZ, and Blender rigs.
-- **Retargeting**: Yaw damping, side-walk orientation, deep squat flexion, neck angle safety limits, bind pose preservation, idempotence.
-- **Mocap orchestration**: Occlusion holding, jump tracking, grounded root clamping.
-- **Character library**: Verification of all 5 bundled rigs (16/16 bone slots).
+The unit tests cover the One Euro filter, pose helpers, the 3D pose fitter, humanoid bone matching, retargeting, character library rigs, and the mocap pipeline (occlusion holding, jumping, grounding, recording).
+
+The checks in `e2e/` run against a built and served app. They verify the one-click sample, the install manifest, and an offline reload.
 
 ---
 
-## ⚖️ License & Attribution
+## Browser support and performance
 
-- **Source Code**: [MIT License](LICENSE)
-- **Sample Footage**: See [`public/samples/ATTRIBUTION.md`](public/samples/ATTRIBUTION.md) for licenses (CC BY, CC BY-SA, MIT).
-- **MediaPipe Runtime**: Apache 2.0 (Google LLC).
-- **Characters**: Free non-commercial distribution under Mixamo / Sketchfab standard licenses.
+- Works in current Chrome, Edge, Firefox and Safari. WebGL is needed for the 3D view.
+- Runs on integrated graphics and CPU. For slow machines use **Low** performance mode.
+- WebAssembly and the pose model are about 15 MB together. They are cached after the first load.
+
+### Known limits
+
+- Single-view depth is estimated. Fast spins, heavy occlusion, or a body cut off by the frame can still produce errors.
+- Bone lengths of the character come from the model, so a character with very different proportions from the person will show different silhouette shapes.
+- A take is linked to the character it was recorded on.
+
+---
+
+## Privacy
+
+Video frames, camera images and motion data stay in the browser. Skelo has no server and no account. The only network requests are the app files, the local pose model, and the web font.
+
+---
+
+## Credits and license
+
+- **Code:** [MIT License](LICENSE).
+- **Pose estimation:** [MediaPipe Tasks Vision](https://developers.google.com/mediapipe) (Apache 2.0, Google LLC).
+- **3D rendering:** [Three.js](https://threejs.org) (MIT).
+- **Sample clips:** see [`public/samples/ATTRIBUTION.md`](public/samples/ATTRIBUTION.md).
+- **Bundled characters:** Mixamo / Sketchfab free distribution terms; check each model's terms before commercial use.
+- **Inspiration:** the 2D-first fitting approach is inspired by the monocular fitting pipeline of [EasyMocap](https://github.com/zju3dv/EasyMocap) (ZJU3DV). No EasyMocap code or model files are included in this repository.

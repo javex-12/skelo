@@ -3,9 +3,10 @@ import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import { MotionRecorder, type RecordedMotion } from "./export";
 import { Vec3Filter, type Vec3 } from "./filter";
 import { L } from "./landmarks";
-import { buildPose, type Joints } from "./pose";
+import { PoseFitter } from "./fit";
+import { buildPose, standingPose, type Joints } from "./pose";
 import { HumanoidRig } from "./rig";
-import type { PoseTarget } from "./retarget";
+import { isLowerBodyVisible, type PoseTarget } from "./retarget";
 import type { Scene3D } from "./scene";
 
 /** Landmarks below this visibility are treated as occluded and held. */
@@ -71,9 +72,11 @@ export class Mocap {
   private active: PoseTarget;
   private readonly scene: Scene3D;
   private filters: Vec3Filter[];
+  private readonly fitter = new PoseFitter();
   private readonly lastGood: Array<Vec3 | undefined> = [];
   private selected = -1;
   private smoothing = 0.5;
+  private lowEndSmoothing = false;
   private idleClock = 0;
   /** Root height the character was authored at, and how far it is lifted now. */
   private baseRootY = 0;
@@ -84,11 +87,12 @@ export class Mocap {
   private baselineAnkleY: number | null = null;
   /** Vertical jump displacement in scene metres. */
   private jumpHeight = 0;
+  private inHalfBody = false;
 
   constructor(scene: Scene3D) {
     this.scene = scene;
     this.active = this.mannequin;
-    this.filters = makeFilters(this.smoothing);
+    this.filters = makeFilters(this.smoothing, this.lowEndSmoothing);
     this.baseRootY = this.mannequin.root.position.y;
     scene.add(this.mannequin.root);
   }
@@ -128,7 +132,14 @@ export class Mocap {
    */
   setSmoothing(value: number): void {
     this.smoothing = Math.min(1, Math.max(0, value));
-    this.filters = makeFilters(this.smoothing);
+    this.filters = makeFilters(this.smoothing, this.lowEndSmoothing);
+  }
+
+  /** Extra jitter damping for low-end / 15-30 fps devices. */
+  setLowEndSmoothing(enabled: boolean): void {
+    if (this.lowEndSmoothing === enabled) return;
+    this.lowEndSmoothing = enabled;
+    this.filters = makeFilters(this.smoothing, this.lowEndSmoothing);
   }
 
   get smoothness(): number {
@@ -140,6 +151,7 @@ export class Mocap {
     aspect: number,
     dt: number,
     options: UpdateOptions = {},
+    world?: NormalizedLandmark[][],
   ): TrackingInfo {
     const pick = this.pick(poses, options.lock ?? true);
     if (!pick) {
@@ -169,23 +181,37 @@ export class Mocap {
     }
 
     const poseFrame = buildPose(cleaned, aspect, SCALE);
-    const joints = poseFrame.joints;
+    // World landmarks are not mirrored by MediaPipe: flip them along with the
+    // picture so the depth hints agree with the mirrored 2D points.
+    const rawWorld = world && world[pick.index];
+    const worldPose = rawWorld && options.mirror ? rawWorld.map((p) => ({ ...p, x: -p.x })) : rawWorld;
+    const joints = this.fitter.fit(cleaned, worldPose, aspect);
     const visibility = poseFrame.visibility;
     this.lastJoints = joints;
     this.active.applyPose(joints, visibility);
 
-    // Half-body / seated framing detection:
-    // If lower body landmarks are missing or occluded (sitting at desk, bust shot),
-    // smoothly relax jump tracking and foot grounding so character remains upright and stable.
-    const legVis =
-      (visibility.kneeLeft + visibility.kneeRight + visibility.ankleLeft + visibility.ankleRight) / 4;
-    const isHalfBody = legVis < 0.25;
+    // Half-body / seated framing detection using the shared helper so legs and
+    // grounding stay in sync when sitting at a desk.
+    const legsVisible = isLowerBodyVisible(visibility);
+    const wasHalfBody = this.inHalfBody;
+    this.inHalfBody = !legsVisible;
 
-    if (isHalfBody) {
-      this.groundOffset += (0 - this.groundOffset) * Math.min(1, dt * 8);
-      this.jumpHeight += (0 - this.jumpHeight) * Math.min(1, dt * 8);
+    if (this.inHalfBody) {
+      const relax = Math.min(1, Math.max(dt, 0.001) * 8);
+      this.groundOffset += (0 - this.groundOffset) * relax;
+      this.jumpHeight += (0 - this.jumpHeight) * relax;
       this.active.root.position.y = this.baseRootY + this.groundOffset + this.jumpHeight;
+      const shadowHost = this.scene as unknown as {
+        setJumpHeight?: (h: number) => void;
+        setFootShadows?: (left: THREE.Vector3 | null, right: THREE.Vector3 | null) => void;
+      };
+      shadowHost.setJumpHeight?.(0);
+      shadowHost.setFootShadows?.(null, null);
     } else {
+      if (wasHalfBody) {
+        this.baselineHipY = null;
+        this.baselineAnkleY = null;
+      }
       // Track vertical jump from normalized ankle elevation above standing baseline.
       // (Feet must leave the floor for a jump; hip bobbing during squats is not a jump).
       const hipY = (cleaned[L.LEFT_HIP].y + cleaned[L.RIGHT_HIP].y) / 2;
@@ -248,7 +274,7 @@ export class Mocap {
   idle(dt: number): void {
     this.idleClock += dt;
     const target = this.active;
-    target.rest?.();
+    target.applyPose(standingPose());
     const breathe = Math.sin(this.idleClock * 1.5) * 0.012;
     const sway = Math.sin(this.idleClock * 0.45) * 0.03;
     const axis = new THREE.Quaternion();
@@ -284,36 +310,39 @@ export class Mocap {
     );
     if (feet.length === 0) return;
 
+    const footLPos = new THREE.Vector3();
+    const footRPos = new THREE.Vector3();
     const point = new THREE.Vector3();
     let lowest = Infinity;
     for (const foot of feet) {
       foot.updateWorldMatrix(true, false);
       foot.getWorldPosition(point);
       lowest = Math.min(lowest, point.y);
+      if (foot === this.active.bones.footL) footLPos.copy(point);
+      if (foot === this.active.bones.footR) footRPos.copy(point);
     }
 
-    // The foot bone sits at the ankle; the sole touches the floor when lowest is ~0.08m
-    const sole = lowest - 0.08;
+    // The foot bone sits at the ankle; the sole touches the floor when lowest is ~0.07m
+    const sole = lowest - 0.07;
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.1);
 
     if (this.jumpHeight > 0.03) {
       // Mid-air during a jump: allow body to rise, don't pin to floor
-      this.groundOffset += (0 - this.groundOffset) * Math.min(1, dt * 6);
+      this.groundOffset += (0 - this.groundOffset) * Math.min(1, safeDt * 6);
     } else {
-      // First-order monotonic convergence with zero oscillation:
-      // Since lowest includes groundOffset, adjusting by -sole zeroes the gap smoothly without feedback bounce.
-      const rate = sole < 0 ? 14 : 8;
-      this.groundOffset -= sole * Math.min(1, dt * rate);
+      // Smooth monotonic convergence so feet stay firmly planted without bouncing.
+      const rate = sole < 0 ? 18 : 14;
+      this.groundOffset -= sole * Math.min(0.85, safeDt * rate);
     }
     // In deep squats, knee flexion lifts the feet relative to the pelvis.
-    // Calculate dynamic squat drop so character lowers to keep feet planted on the floor.
     let squatDrop = 0;
     if (this.lastJoints) {
       const leftSpan = this.lastJoints.hipLeft.y - this.lastJoints.ankleLeft.y;
       const rightSpan = this.lastJoints.hipRight.y - this.lastJoints.ankleRight.y;
-      if (leftSpan > 0.15 && rightSpan > 0.15) {
+      if (leftSpan > 0.1 && rightSpan > 0.1) {
         const avgSpan = (leftSpan + rightSpan) / 2;
-        if (avgSpan < 0.78) {
-          squatDrop = Math.min(0.70, (0.78 - avgSpan) * 1.6);
+        if (avgSpan < 0.85) {
+          squatDrop = Math.min(0.85, (0.85 - avgSpan) * 1.4);
         }
       }
     }
@@ -321,7 +350,15 @@ export class Mocap {
     this.groundOffset = Math.max(minOffset, Math.min(0.35, this.groundOffset));
 
     this.active.root.position.y = this.baseRootY + this.groundOffset + this.jumpHeight;
-    (this.scene as unknown as { setJumpHeight?: (h: number) => void }).setJumpHeight?.(this.jumpHeight);
+    const shadowHost = this.scene as unknown as {
+      setJumpHeight?: (h: number) => void;
+      setFootShadows?: (left: THREE.Vector3 | null, right: THREE.Vector3 | null) => void;
+    };
+    shadowHost.setJumpHeight?.(this.jumpHeight);
+    shadowHost.setFootShadows?.(
+      this.active.bones.footL ? footLPos : null,
+      this.active.bones.footR ? footRPos : null,
+    );
   }
 
   startRecording(): void {
@@ -333,12 +370,14 @@ export class Mocap {
   }
 
   reset(): void {
-    this.filters = makeFilters(this.smoothing);
+    for (const filter of this.filters) filter.reset();
+    this.fitter.reset();
     this.lastGood.length = 0;
     this.groundOffset = 0;
     this.jumpHeight = 0;
     this.baselineHipY = null;
     this.baselineAnkleY = null;
+    this.inHalfBody = false;
     (this.scene as unknown as { setJumpHeight?: (h: number) => void }).setJumpHeight?.(0);
   }
 
@@ -385,11 +424,13 @@ export class Mocap {
   }
 }
 
-function makeFilters(smoothing: number): Vec3Filter[] {
-  // 0 → responsive (high cutoff), 1 → heavy smoothing (low cutoff). Beta is the
-  // speed term: at low smoothing it follows fast limbs closely.
-  const minCutoff = 4.5 + (0.7 - 4.5) * smoothing;
-  const beta = 0.03 + (0.004 - 0.03) * smoothing;
+function makeFilters(smoothing: number, lowEnd = false): Vec3Filter[] {
+  // Low cutoff while the body is still (no jitter), high speed gain so a jack
+  // or a squat is on the video pose within a frame or two instead of trailing it.
+  const baseMinCutoff = 2.0 + (0.9 - 2.0) * smoothing;
+  const baseBeta = 0.9 + (0.35 - 0.9) * smoothing;
+  const minCutoff = lowEnd ? baseMinCutoff * 0.72 : baseMinCutoff;
+  const beta = lowEnd ? baseBeta * 0.78 : baseBeta;
   return Array.from({ length: LANDMARK_COUNT }, () => new Vec3Filter(minCutoff, beta));
 }
 

@@ -3,6 +3,11 @@ import * as THREE from "three";
 /** Scene presets. A look that suits the clip is worth more than a colour picker. */
 export type ThemeName = "studio" | "grid" | "night" | "paper";
 export type CameraView = "front" | "three-quarter" | "side" | "top" | "wide";
+export type PerformanceMode = "low" | "medium" | "high";
+
+export interface SceneOptions {
+  performanceMode?: PerformanceMode;
+}
 
 interface Theme {
   background: number;
@@ -18,55 +23,55 @@ interface Theme {
 }
 
 const THEMES: Record<ThemeName, Theme> = {
-  // Sleek dark studio: deep navy vignette matching the modern UI
+  // Neutral dark studio with clear floor-to-wall luminance separation
   studio: {
-    background: 0x0c0f1d,
-    floor: 0x161d31,
-    wall: 0x101526,
-    grid: 0x33456c,
-    gridSub: 0x1c2640,
-    fog: 0x0c0f1d,
-    key: 2.3,
-    hemi: 1.25,
-    rim: 1.3,
-    gridOpacity: 0.45,
+    background: 0x0b0d11,
+    floor: 0x262b34,
+    wall: 0x101318,
+    grid: 0x3b4352,
+    gridSub: 0x2d333f,
+    fog: 0x0b0d11,
+    key: 2.4,
+    hemi: 1.15,
+    rim: 1.0,
+    gridOpacity: 0.55,
   },
   grid: {
-    background: 0x071118,
-    floor: 0x0b1a24,
-    wall: 0x08151f,
-    grid: 0x225c6e,
-    gridSub: 0x102f38,
-    fog: 0x071118,
-    key: 1.9,
-    hemi: 1.1,
-    rim: 1.4,
-    gridOpacity: 0.85,
+    background: 0x0a0f14,
+    floor: 0x1d2a33,
+    wall: 0x0c1318,
+    grid: 0x2d5b68,
+    gridSub: 0x1f3d47,
+    fog: 0x0a0f14,
+    key: 2.1,
+    hemi: 1.05,
+    rim: 1.1,
+    gridOpacity: 0.7,
   },
   night: {
-    background: 0x04050a,
-    floor: 0x080a12,
-    wall: 0x060810,
-    grid: 0x1b2848,
-    gridSub: 0x0c1220,
-    fog: 0x04050a,
-    key: 1.4,
-    hemi: 0.75,
-    rim: 1.8,
-    gridOpacity: 0.65,
+    background: 0x060709,
+    floor: 0x1b1e25,
+    wall: 0x090b0f,
+    grid: 0x2b313e,
+    gridSub: 0x20252f,
+    fog: 0x060709,
+    key: 1.9,
+    hemi: 0.85,
+    rim: 1.4,
+    gridOpacity: 0.6,
   },
-  // Bright seamless paper studio
+  // Clean seamless light studio
   paper: {
-    background: 0xe8ecf3,
-    floor: 0xdde3eb,
-    wall: 0xe1e6ee,
-    grid: 0xb8c2d1,
-    gridSub: 0xd0d7e2,
-    fog: 0xe8ecf3,
-    key: 2.4,
-    hemi: 1.4,
-    rim: 0.6,
-    gridOpacity: 0.45,
+    background: 0xe6e9ee,
+    floor: 0xd4d9e1,
+    wall: 0xe2e5ea,
+    grid: 0xb0b8c5,
+    gridSub: 0xc8cfd9,
+    fog: 0xe6e9ee,
+    key: 2.3,
+    hemi: 1.35,
+    rim: 0.5,
+    gridOpacity: 0.5,
   },
 };
 
@@ -103,69 +108,44 @@ function makeRadialShadowTexture(): THREE.Texture {
  * authentic concentric calibration rings with fine dashes,
  * subtle stage quadrant crosshairs, and edge ambient occlusion falloff.
  */
-function makeStudioFloorTexture(floorColorHex: number): THREE.Texture {
-  const size = 1024;
+function makeStudioFloorTexture(floorColorHex: number, lowQuality = false): THREE.Texture {
+  const size = lowQuality ? 256 : 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (!ctx) return new THREE.Texture();
-  const center = size / 2;
 
+  // Solid matte architectural floor tile with clean subtle seam lines
   const color = new THREE.Color(floorColorHex);
-  const rgb = `${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}`;
-
-  const bgGrad = ctx.createRadialGradient(center, center, 0, center, center, center);
-  bgGrad.addColorStop(0, `rgb(${Math.min(255, Math.round(color.r * 280))}, ${Math.min(255, Math.round(color.g * 280))}, ${Math.min(255, Math.round(color.b * 280))})`);
-  bgGrad.addColorStop(0.65, `rgb(${rgb})`);
-  bgGrad.addColorStop(1, `rgb(${Math.round(color.r * 180)}, ${Math.round(color.g * 180)}, ${Math.round(color.b * 180)})`);
-  ctx.fillStyle = bgGrad;
+  const r = Math.round(color.r * 255);
+  const g = Math.round(color.g * 255);
+  const b = Math.round(color.b * 255);
+  ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
   ctx.fillRect(0, 0, size, size);
 
-  // Micro-surface noise grain
-  const imgData = ctx.getImageData(0, 0, size, size);
-  const data = imgData.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const noise = (Math.random() - 0.5) * 12;
-    data[i] = Math.min(255, Math.max(0, data[i] + noise));
-    data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
-    data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise));
+  if (!lowQuality) {
+    // Very subtle matte surface variation so the plane reads as solid material
+    const imgData = ctx.getImageData(0, 0, size, size);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const noise = (Math.random() - 0.5) * 6;
+      data[i] = Math.min(255, Math.max(0, data[i] + noise));
+      data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
+      data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise));
+    }
+    ctx.putImageData(imgData, 0, 0);
   }
-  ctx.putImageData(imgData, 0, 0);
 
-  // Concentric motion capture volume rings
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.085)";
-  ctx.lineWidth = 2;
-  [120, 240, 360, 460].forEach((radius, idx) => {
-    ctx.beginPath();
-    if (idx % 2 === 1) ctx.setLineDash([8, 8]);
-    else ctx.setLineDash([]);
-    ctx.arc(center, center, radius, 0, Math.PI * 2);
-    ctx.stroke();
-  });
-
-  // Crosshair center lines
-  ctx.setLineDash([]);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(center - 50, center);
-  ctx.lineTo(center + 50, center);
-  ctx.moveTo(center, center - 50);
-  ctx.lineTo(center, center + 50);
-  ctx.stroke();
-
-  // Edge metallic rim vignette
-  const rimVignette = ctx.createRadialGradient(center, center, 440, center, center, 510);
-  rimVignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-  rimVignette.addColorStop(0.85, "rgba(0, 0, 0, 0.35)");
-  rimVignette.addColorStop(1, "rgba(0, 0, 0, 0.7)");
-  ctx.fillStyle = rimVignette;
-  ctx.beginPath();
-  ctx.arc(center, center, 510, 0, Math.PI * 2);
-  ctx.fill();
+  // Subtle tile border for strong spatial/depth perception
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  ctx.strokeStyle = luma > 140 ? "rgba(0, 0, 0, 0.09)" : "rgba(255, 255, 255, 0.07)";
+  ctx.lineWidth = Math.max(1, size / 256);
+  ctx.strokeRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(16, 16);
   tex.needsUpdate = true;
   return tex;
 }
@@ -203,9 +183,9 @@ function makeFloorRoughnessTexture(): THREE.Texture {
 /**
  * Procedural cyclorama wall texture: seamless photography backdrop with soft lighting bloom
  */
-function makeStudioWallTexture(wallColorHex: number): THREE.Texture {
-  const width = 1024;
-  const height = 512;
+function makeStudioWallTexture(wallColorHex: number, lowQuality = false): THREE.Texture {
+  const width = lowQuality ? 256 : 1024;
+  const height = lowQuality ? 128 : 512;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -230,15 +210,17 @@ function makeStudioWallTexture(wallColorHex: number): THREE.Texture {
   ctx.fillStyle = halo;
   ctx.fillRect(0, 0, width, height);
 
-  const imgData = ctx.getImageData(0, 0, width, height);
-  const data = imgData.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const noise = (Math.random() - 0.5) * 8;
-    data[i] = Math.min(255, Math.max(0, data[i] + noise));
-    data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
-    data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise));
+  if (!lowQuality) {
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const noise = (Math.random() - 0.5) * 8;
+      data[i] = Math.min(255, Math.max(0, data[i] + noise));
+      data[i + 1] = Math.min(255, Math.max(0, data[i + 1] + noise));
+      data[i + 2] = Math.min(255, Math.max(0, data[i + 2] + noise));
+    }
+    ctx.putImageData(imgData, 0, 0);
   }
-  ctx.putImageData(imgData, 0, 0);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
@@ -259,11 +241,19 @@ export class Scene3D {
   private readonly stagePlatform: THREE.Group;
   private readonly wall: THREE.Group;
   private readonly contactShadow: THREE.Mesh;
+  private readonly footShadowL: THREE.Mesh;
+  private readonly footShadowR: THREE.Mesh;
   private readonly grid: THREE.GridHelper;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly hemi: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
+  private readonly wallLight: THREE.SpotLight;
   private readonly theme: Theme;
+  private currentThemeName: ThemeName = "studio";
+  private perfMode: PerformanceMode;
+  private recordingMode = false;
+  private readonly floorTexCache = new Map<string, THREE.Texture>();
+  private readonly wallTexCache = new Map<string, THREE.Texture>();
 
   private readonly targetPosition = new THREE.Vector3();
   private readonly targetLook = new THREE.Vector3();
@@ -272,17 +262,16 @@ export class Scene3D {
   private orbit = false;
   private elapsed = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: SceneOptions = {}) {
+    this.perfMode = options.performanceMode ?? "medium";
+    const isLow = this.perfMode === "low";
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
-      powerPreference: "high-performance",
+      antialias: !isLow,
+      powerPreference: isLow ? "low-power" : "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.theme = THEMES.studio;
     this.scene.background = new THREE.Color(this.theme.background);
@@ -369,73 +358,66 @@ export class Scene3D {
     this.scene.add(this.rimLight);
 
     // Studio backdrop wash light creates that subtle photographic glow behind character
-    const wallLight = new THREE.SpotLight(0x5a729e, 1.8, 16, Math.PI / 3, 0.7, 1);
-    wallLight.position.set(0, 4.2, 0.5);
-    wallLight.target.position.set(0, 2.0, -4.2);
-    this.scene.add(wallLight);
-    this.scene.add(wallLight.target);
+    this.wallLight = new THREE.SpotLight(0x5a729e, 1.8, 16, Math.PI / 3, 0.7, 1);
+    this.wallLight.position.set(0, 4.2, 0.5);
+    this.wallLight.target.position.set(0, 2.0, -4.2);
+    this.scene.add(this.wallLight);
+    this.scene.add(this.wallLight.target);
 
-    // Solid rigid stage floor platform with bevel edge
+    // Solid, wide matte architectural studio floor (clear ground plane, zero floating)
     const stagePlatform = new THREE.Group();
-    const platformGeo = new THREE.CylinderGeometry(5.8, 6.0, 0.16, 64);
+    const platformGeo = new THREE.BoxGeometry(16, 0.24, 16);
     const platformMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: makeStudioFloorTexture(this.theme.floor),
-      roughnessMap: makeFloorRoughnessTexture(),
-      roughness: 0.48,
-      metalness: 0.12,
+      map: this.getFloorTexture(this.currentThemeName, isLow),
+      roughnessMap: isLow ? null : makeFloorRoughnessTexture(),
+      roughness: 0.78,
+      metalness: 0.04,
     });
     const platformMesh = new THREE.Mesh(platformGeo, platformMat);
-    platformMesh.position.set(0, -0.08, 0);
+    platformMesh.position.set(0, -0.12, 0);
     platformMesh.receiveShadow = true;
     stagePlatform.add(platformMesh);
 
-    // Metallic chamfer rim accent
-    const rimGeo = new THREE.TorusGeometry(5.8, 0.04, 16, 64);
-    rimGeo.rotateX(Math.PI / 2);
-    const rimMat = new THREE.MeshStandardMaterial({
-      color: 0x485878,
-      roughness: 0.28,
-      metalness: 0.65,
+    // Subtle crisp horizon plinth line so the floor plane reads solidly against the backdrop
+    const trimGeo = new THREE.BoxGeometry(16.02, 0.012, 16.02);
+    const trimMat = new THREE.MeshBasicMaterial({
+      color: 0x3f4654,
+      transparent: true,
+      opacity: 0.5,
     });
-    const rimMesh = new THREE.Mesh(rimGeo, rimMat);
-    rimMesh.position.set(0, 0.001, 0);
-    stagePlatform.add(rimMesh);
+    const trimMesh = new THREE.Mesh(trimGeo, trimMat);
+    trimMesh.position.set(0, -0.006, 0);
+    stagePlatform.add(trimMesh);
 
-    // Ground stage platform mesh reference for color theming
     this.stagePlatform = stagePlatform;
     this.floor = platformMesh;
     this.scene.add(stagePlatform);
 
-    // Studio curved backdrop cyclorama wall
+    // Seamless solid backdrop wall flush with the back of the floor slab
     const wallGroup = new THREE.Group();
     const wallMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: makeStudioWallTexture(this.theme.wall),
-      roughness: 0.88,
-      metalness: 0.02,
+      map: this.getWallTexture(this.currentThemeName, isLow),
+      roughness: 0.92,
+      metalness: 0.0,
     });
-    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(26, 12), wallMat);
-    backWall.position.set(0, 5.5, -4.2);
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(24, 14), wallMat);
+    backWall.position.set(0, 6.8, -7.8);
     backWall.receiveShadow = true;
     wallGroup.add(backWall);
-
-    const coveGeo = new THREE.CylinderGeometry(1.8, 1.8, 26, 32, 1, true, -Math.PI / 2, Math.PI / 2);
-    coveGeo.rotateZ(Math.PI / 2);
-    const cove = new THREE.Mesh(coveGeo, wallMat);
-    cove.position.set(0, 0.9, -3.3);
-    cove.receiveShadow = true;
-    wallGroup.add(cove);
 
     this.wall = wallGroup;
     this.scene.add(this.wall);
 
-    // Dynamic grounded contact shadow underneath character
-    const shadowGeo = new THREE.PlaneGeometry(2.4, 2.4);
+    // Grounded contact shadows (work in Low mode with zero shadowMap cost):
+    // one broad body AO disc + two tight per-foot contact shadows.
+    const radialTex = makeRadialShadowTexture();
+    const shadowGeo = new THREE.PlaneGeometry(1.15, 1.15);
     const shadowMat = new THREE.MeshBasicMaterial({
-      map: makeRadialShadowTexture(),
+      map: radialTex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.55,
       depthWrite: false,
     });
     this.contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
@@ -443,11 +425,105 @@ export class Scene3D {
     this.contactShadow.position.set(0, 0.002, 0);
     this.scene.add(this.contactShadow);
 
-    this.grid = new THREE.GridHelper(10, 10, this.theme.grid, this.theme.gridSub);
+    const footGeo = new THREE.PlaneGeometry(0.42, 0.42);
+    const footMatL = new THREE.MeshBasicMaterial({
+      map: radialTex,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    const footMatR = footMatL.clone();
+    this.footShadowL = new THREE.Mesh(footGeo, footMatL);
+    this.footShadowL.rotation.x = -Math.PI / 2;
+    this.footShadowL.position.set(0.11, 0.004, 0);
+    this.scene.add(this.footShadowL);
+
+    this.footShadowR = new THREE.Mesh(footGeo, footMatR);
+    this.footShadowR.rotation.x = -Math.PI / 2;
+    this.footShadowR.position.set(-0.11, 0.004, 0);
+    this.scene.add(this.footShadowR);
+
+    this.grid = new THREE.GridHelper(16, 16, this.theme.grid, this.theme.gridSub);
     (this.grid.material as THREE.Material).transparent = true;
     (this.grid.material as THREE.Material).opacity = this.theme.gridOpacity;
-    this.grid.position.y = 0.003;
+    this.grid.position.y = 0.001;
     this.scene.add(this.grid);
+
+    this.applyPerformanceSettings();
+  }
+
+  private getFloorTexture(name: ThemeName, lowQuality: boolean): THREE.Texture {
+    const key = `${name}:${lowQuality ? "low" : "hi"}`;
+    const cached = this.floorTexCache.get(key);
+    if (cached) return cached;
+    const tex = makeStudioFloorTexture((THEMES[name] ?? THEMES.studio).floor, lowQuality);
+    this.floorTexCache.set(key, tex);
+    return tex;
+  }
+
+  private getWallTexture(name: ThemeName, lowQuality: boolean): THREE.Texture {
+    const key = `${name}:${lowQuality ? "low" : "hi"}`;
+    const cached = this.wallTexCache.get(key);
+    if (cached) return cached;
+    const tex = makeStudioWallTexture((THEMES[name] ?? THEMES.studio).wall, lowQuality);
+    this.wallTexCache.set(key, tex);
+    return tex;
+  }
+
+  private targetPixelRatio(): number {
+    if (this.recordingMode || this.perfMode === "low") return 1;
+    const maxDpr = this.perfMode === "medium" ? 1.5 : 2;
+    return Math.min(window.devicePixelRatio || 1, maxDpr);
+  }
+
+  private applyPerformanceSettings(): void {
+    const isLow = this.perfMode === "low";
+    const isHigh = this.perfMode === "high";
+
+    this.renderer.setPixelRatio(this.targetPixelRatio());
+    const canvas = this.renderer.domElement;
+    const width = canvas.clientWidth || canvas.width;
+    const height = canvas.clientHeight || canvas.height;
+    if (width > 0 && height > 0) {
+      this.renderer.setSize(width, height, false);
+      this.camera.aspect = width / height;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.renderer.shadowMap.enabled = !isLow;
+    this.renderer.shadowMap.type = isHigh ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.keyLight.castShadow = !isLow;
+    const shadowSize = isHigh ? 1024 : 512;
+    if (this.keyLight.shadow.mapSize.width !== shadowSize) {
+      this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+      this.keyLight.shadow.map?.dispose();
+      this.keyLight.shadow.map = null;
+    }
+
+    this.wallLight.visible = !isLow;
+    this.rimLight.intensity = isLow ? THEMES[this.currentThemeName].rim * 0.75 : THEMES[this.currentThemeName].rim;
+
+    const floorMat = this.floor.material as THREE.MeshStandardMaterial;
+    floorMat.map = this.getFloorTexture(this.currentThemeName, isLow);
+    floorMat.needsUpdate = true;
+
+    this.wall.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        mat.map = this.getWallTexture(this.currentThemeName, isLow);
+        mat.needsUpdate = true;
+      }
+    });
+  }
+
+  get performanceMode(): PerformanceMode {
+    return this.perfMode;
+  }
+
+  setPerformanceMode(mode: PerformanceMode): void {
+    if (this.perfMode === mode) return;
+    this.perfMode = mode;
+    this.applyPerformanceSettings();
   }
 
   add(object: THREE.Object3D): void {
@@ -465,16 +541,18 @@ export class Scene3D {
   }
 
   setTheme(name: ThemeName): void {
-    const theme = THEMES[name] ?? THEMES.studio;
+    this.currentThemeName = name in THEMES ? name : "studio";
+    const theme = THEMES[this.currentThemeName];
+    const isLow = this.perfMode === "low";
     (this.scene.background as THREE.Color).setHex(theme.background);
     (this.scene.fog as THREE.Fog).color.setHex(theme.fog);
     const floorMat = this.floor.material as THREE.MeshStandardMaterial;
-    floorMat.map = makeStudioFloorTexture(theme.floor);
+    floorMat.map = this.getFloorTexture(this.currentThemeName, isLow);
     floorMat.needsUpdate = true;
     this.wall.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-        mat.map = makeStudioWallTexture(theme.wall);
+        mat.map = this.getWallTexture(this.currentThemeName, isLow);
         mat.needsUpdate = true;
       }
     });
@@ -483,7 +561,7 @@ export class Scene3D {
     gridMaterial.opacity = theme.gridOpacity;
     this.keyLight.intensity = theme.key;
     this.hemi.intensity = theme.hemi;
-    this.rimLight.intensity = theme.rim;
+    this.rimLight.intensity = isLow ? theme.rim * 0.75 : theme.rim;
   }
 
   private currentOffset = 0;
@@ -506,6 +584,8 @@ export class Scene3D {
     this.wall.visible = visible;
     this.grid.visible = visible;
     this.contactShadow.visible = visible;
+    this.footShadowL.visible = visible;
+    this.footShadowR.visible = visible;
   }
 
   setOrbit(enabled: boolean): void {
@@ -517,10 +597,32 @@ export class Scene3D {
    */
   setJumpHeight(height: number): void {
     const clamped = Math.max(0, height);
-    const scale = 1 + clamped * 0.75;
+    const scale = 1 + clamped * 0.65;
     this.contactShadow.scale.set(scale, scale, 1);
     const mat = this.contactShadow.material as THREE.MeshBasicMaterial;
-    mat.opacity = Math.max(0.2, 0.85 * (1 - clamped * 1.5));
+    mat.opacity = Math.max(0.15, 0.55 * (1 - clamped * 1.4));
+  }
+
+  /**
+   * Anchor tight per-foot contact shadows directly underneath each foot on the
+   * floor plane, shrinking/fading as a foot lifts off the ground.
+   */
+  setFootShadows(left: THREE.Vector3 | null, right: THREE.Vector3 | null): void {
+    const place = (mesh: THREE.Mesh, pos: THREE.Vector3 | null) => {
+      if (!pos) {
+        mesh.visible = false;
+        return;
+      }
+      mesh.visible = this.stagePlatform.visible;
+      mesh.position.set(pos.x, 0.004, pos.z);
+      const lift = Math.max(0, pos.y - 0.07);
+      const s = 1 + lift * 0.9;
+      mesh.scale.set(s, s * 1.15, 1);
+      const mat = mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = Math.max(0.12, 0.9 * (1 - lift * 2.2));
+    };
+    place(this.footShadowL, left);
+    place(this.footShadowR, right);
   }
 
   resize(width: number, height: number): void {
@@ -535,8 +637,8 @@ export class Scene3D {
    * do not choke on 4K/retina framebuffers, ensuring smooth 30/60 fps video export.
    */
   setRecordingMode(recording: boolean): void {
-    const ratio = recording ? 1 : Math.min(window.devicePixelRatio, 2);
-    this.renderer.setPixelRatio(ratio);
+    this.recordingMode = recording;
+    this.renderer.setPixelRatio(this.targetPixelRatio());
     const canvas = this.renderer.domElement;
     const width = canvas.clientWidth || canvas.width;
     const height = canvas.clientHeight || canvas.height;
@@ -571,6 +673,10 @@ export class Scene3D {
   }
 
   dispose(): void {
+    this.floorTexCache.forEach((tex) => tex.dispose());
+    this.floorTexCache.clear();
+    this.wallTexCache.forEach((tex) => tex.dispose());
+    this.wallTexCache.clear();
     this.renderer.dispose();
   }
 }

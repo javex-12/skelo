@@ -9,11 +9,12 @@ import { drawPoses, type Connection } from "./draw";
 import { loadCharacter, type LoadedCharacter } from "./mocap/character";
 import { CanvasRecorder, downloadBlob, exportGlb, timestampedName, type RecordedMotion } from "./mocap/export";
 import { Mocap, type TrackingInfo } from "./mocap/mocap";
-import { Scene3D, type CameraView, type ThemeName } from "./mocap/scene";
+import { Scene3D, type CameraView, type PerformanceMode, type ThemeName } from "./mocap/scene";
 import { dir } from "./mocap/pose";
 import { BONE_SLOTS, SLOTS, type BoneSlot } from "./mocap/skeleton";
 import { CHARACTER_LIBRARY, DEFAULT_CHARACTER_PRESET, type CharacterPreset } from "./mocap/library";
 import "./style.css";
+import "./theme.css";
 
 /* ------------------------------------------------------------------ *
  * Skelo
@@ -30,7 +31,11 @@ import "./style.css";
 
 const BASE = import.meta.env.BASE_URL;
 const WASM_ROOT = `${BASE}wasm`;
-const MODEL_PATH = `${BASE}models/pose_landmarker_lite.task`;
+const MODEL_PATHS: Record<"lite" | "full", string> = {
+  lite: `${BASE}models/pose_landmarker_lite.task`,
+  full: `${BASE}models/pose_landmarker_full.task`,
+};
+const MODEL_PATH = MODEL_PATHS.full;
 /** Curated clean real-world motion clips shipped with the app for testing */
 const SAMPLES: Record<string, { title: string; url: string; mime: string; file: string }> = {
   workout: {
@@ -47,6 +52,56 @@ const SAMPLES: Record<string, { title: string; url: string; mime: string; file: 
   },
 };
 const MAX_POSES = 2;
+const PERF_STORAGE_KEY = "skelo:perf-mode";
+
+const PERF_PROFILES: Record<
+  PerformanceMode,
+  { label: string; targetFps: number; camW: number; camH: number; maxPoses: number; lowEndSmooth: boolean }
+> = {
+  low: { label: "Low", targetFps: 30, camW: 640, camH: 360, maxPoses: 1, lowEndSmooth: true },
+  medium: { label: "Medium", targetFps: 45, camW: 640, camH: 480, maxPoses: 2, lowEndSmooth: false },
+  high: { label: "High", targetFps: 0, camW: 1280, camH: 720, maxPoses: 2, lowEndSmooth: false },
+};
+
+function detectDefaultPerfMode(): { mode: PerformanceMode; auto: boolean } {
+  const param = new URLSearchParams(location.search).get("perf");
+  if (param === "low" || param === "medium" || param === "high") return { mode: param, auto: false };
+
+  try {
+    const saved = localStorage.getItem(PERF_STORAGE_KEY);
+    if (saved === "low" || saved === "medium" || saved === "high") return { mode: saved, auto: false };
+  } catch {
+    /* ignore storage errors */
+  }
+
+  // Probe GPU renderer string to spot integrated/software GPUs (e.g. Core i5 w/o dGPU).
+  let rendererName = "";
+  try {
+    const probe = document.createElement("canvas");
+    const gl = probe.getContext("webgl") || probe.getContext("experimental-webgl");
+    if (gl && "getExtension" in gl) {
+      const dbg = (gl as WebGLRenderingContext).getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        rendererName = String(
+          (gl as WebGLRenderingContext).getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? "",
+        ).toLowerCase();
+      }
+    }
+  } catch {
+    /* ignore probe errors */
+  }
+
+  const weakGpu =
+    !rendererName ||
+    /swiftshader|llvmpipe|software|intel|uhd|iris|hd graphics|mali|adreno|apple gpu/.test(rendererName);
+  const fewCores = (navigator.hardwareConcurrency || 4) <= 4;
+  if (weakGpu || fewCores) return { mode: "low", auto: true };
+  return { mode: "medium", auto: true };
+}
+
+const initialPerf = detectDefaultPerfMode();
+let perfMode: PerformanceMode = initialPerf.mode;
+let perfIsAuto = initialPerf.auto;
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const element = document.getElementById(id);
@@ -86,6 +141,8 @@ const statInfer = $<HTMLElement>("statInfer");
 const statFps = $<HTMLElement>("statFps");
 const statTake = $<HTMLElement>("statTake");
 const statQuality = $<HTMLElement>("statQuality");
+const perfFps = $<HTMLElement>("perfFps");
+const perfModeLabel = $<HTMLElement>("perfModeLabel");
 const charFile = $<HTMLInputElement>("charFile");
 const charInfo = $<HTMLElement>("charInfo");
 const charName = $<HTMLElement>("charName");
@@ -159,6 +216,10 @@ let detectFps = 0;
 let procFrames = 0;
 let fpsWindowStart = performance.now();
 let lastFrameAt = performance.now();
+let lastRenderAt = 0;
+let renderFrames = 0;
+let renderFpsWindow = performance.now();
+let renderFps = 0;
 let tracking: TrackingInfo = { subject: -1, quality: 0, lost: true };
 let scrubbing = false;
 let lastPill = "";
@@ -176,9 +237,11 @@ async function init(): Promise<void> {
     connections = PoseLandmarker.POSE_CONNECTIONS;
 
     try {
-      scene = new Scene3D(scene3d);
+      scene = new Scene3D(scene3d, { performanceMode: perfMode });
       mocap = new Mocap(scene);
       mocap.setSmoothing(Number(smooth.value) / 100);
+      mocap.setLowEndSmoothing(PERF_PROFILES[perfMode].lowEndSmooth);
+      updatePerfUI();
       wireLook();
       setMode("character");
       setSourceState("none");
@@ -239,6 +302,10 @@ export interface SkeloHandle {
     poses: number;
     /** Poses processed since load, so a test can wait for a fresh one. */
     frames: number;
+    /** Current performance mode preset. */
+    perfMode: PerformanceMode;
+    /** Current render FPS estimate. */
+    fps: number;
     /** Where the source video is, in seconds. */
     videoTime: number;
     /** Height the character occupies in the scene, in metres. */
@@ -270,6 +337,8 @@ const inspect: SkeloHandle = {
     bones: Object.keys(mocap?.target.bones ?? {}).length,
     poses: Number(statPoses.textContent || 0),
     frames: processedFrames,
+    perfMode,
+    fps: Math.round(renderFps),
     videoTime: Number(video.currentTime.toFixed(3)),
     height: scene ? new THREE.Box3().setFromObject(mocap!.target.root).getSize(new THREE.Vector3()).y : null,
     take: take ? { seconds: take.duration, bones: take.bones } : null,
@@ -300,7 +369,7 @@ async function createLandmarker(fileset: Fileset): Promise<PoseLandmarker> {
   const options = (delegate: "GPU" | "CPU"): PoseLandmarkerOptions => ({
     baseOptions: { modelAssetPath: MODEL_PATH, delegate },
     runningMode: "VIDEO",
-    numPoses: MAX_POSES,
+    numPoses: PERF_PROFILES[perfMode].maxPoses ?? MAX_POSES,
     minPoseDetectionConfidence: 0.5,
     minPosePresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -309,18 +378,35 @@ async function createLandmarker(fileset: Fileset): Promise<PoseLandmarker> {
   // GPU is the right default on real hardware, but it is far slower than CPU
   // when WebGL is being emulated in software. ?delegate=cpu forces CPU.
   const requested = new URLSearchParams(location.search).get("delegate");
-  const order: Array<"GPU" | "CPU"> =
-    requested === "cpu" ? ["CPU"] : requested === "gpu" ? ["GPU"] : ["GPU", "CPU"];
+  // Fallback to lite model if full model fails to load on a constrained device.
+  const order: Array<{ delegate: "GPU" | "CPU"; modelPath: string; label: string }> =
+    requested === "cpu"
+      ? [
+          { delegate: "CPU", modelPath: MODEL_PATHS.full, label: "Full" },
+          { delegate: "CPU", modelPath: MODEL_PATHS.lite, label: "Lite" },
+        ]
+      : requested === "gpu"
+        ? [
+            { delegate: "GPU", modelPath: MODEL_PATHS.full, label: "Full" },
+            { delegate: "GPU", modelPath: MODEL_PATHS.lite, label: "Lite" },
+          ]
+        : [
+            { delegate: "GPU", modelPath: MODEL_PATHS.full, label: "Full" },
+            { delegate: "CPU", modelPath: MODEL_PATHS.full, label: "Full" },
+            { delegate: "CPU", modelPath: MODEL_PATHS.lite, label: "Lite" },
+          ];
 
   let lastError: unknown;
-  for (const delegate of order) {
+  for (const entry of order) {
     try {
-      const instance = await PoseLandmarker.createFromOptions(fileset, options(delegate));
-      activeDelegate = delegate;
+      const opts = options(entry.delegate);
+      opts.baseOptions = { modelAssetPath: entry.modelPath, delegate: entry.delegate };
+      const instance = await PoseLandmarker.createFromOptions(fileset, opts);
+      activeDelegate = entry.delegate;
       return instance;
     } catch (error) {
       lastError = error;
-      console.warn(`${delegate} delegate unavailable, trying next:`, error);
+      console.warn(`${entry.label} (${entry.delegate}) unavailable, trying next:`, error);
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
@@ -332,8 +418,22 @@ function predict(): void {
   rafId = requestAnimationFrame(predict);
 
   const now = performance.now();
+  const targetFps = PERF_PROFILES[perfMode].targetFps;
+  if (targetFps > 0 && now - lastRenderAt < 1000 / targetFps - 1) return;
+  lastRenderAt = now;
+
   const wallDt = Math.min((now - lastFrameAt) / 1000, 0.1);
   lastFrameAt = now;
+
+  renderFrames++;
+  const renderElapsed = now - renderFpsWindow;
+  if (renderElapsed >= 500) {
+    renderFps = (renderFrames * 1000) / renderElapsed;
+    renderFrames = 0;
+    renderFpsWindow = now;
+    perfFps.textContent = `${Math.round(renderFps)} fps`;
+    if (!hasSource) statFps.textContent = String(Math.round(renderFps));
+  }
 
   const ready = landmarker && hasSource && video.readyState >= 2 && video.videoWidth > 0;
 
@@ -352,7 +452,13 @@ function predict(): void {
     lastPoses = result.landmarks;
     if (mode !== "character") renderOverlay(lastPoses);
     if (mocap) {
-      tracking = mocap.update(lastPoses, aspect, dt, { mirror, lock: optLock.checked });
+      tracking = mocap.update(
+        lastPoses,
+        aspect,
+        dt,
+        { mirror, lock: optLock.checked },
+        result.worldLandmarks,
+      );
       if (tracking.lost) statTracked.textContent = String(countVisible(lastPoses[0]));
       else statTracked.textContent = String(countVisible(lastPoses[tracking.subject]));
       statQuality.textContent = `${Math.round(tracking.quality * 100)}% confidence`;
@@ -365,8 +471,9 @@ function predict(): void {
 
   if (mocap?.recorder.active) {
     const seconds = mocap.recorder.duration;
-    recBadgeText.textContent = `recording · ${seconds.toFixed(1)}s`;
-    statTake.textContent = `${seconds.toFixed(1)} s`;
+    const capNote = mocap.recorder.saturated ? " (buffer full)" : "";
+    recBadgeText.textContent = `recording · ${seconds.toFixed(1)}s${capNote}`;
+    statTake.textContent = `${seconds.toFixed(1)}s`;
   }
 
   if (mode !== "trace" && scene) {
@@ -398,7 +505,7 @@ function renderOverlay(poses: NormalizedLandmark[][]): void {
 
 function updateStats(poses: NormalizedLandmark[][]): void {
   statPoses.textContent = String(poses.length);
-  statInfer.textContent = `${inferMs.toFixed(1)} ms`;
+  statInfer.textContent = `${inferMs.toFixed(0)}ms`;
 
   procFrames++;
   const elapsed = performance.now() - fpsWindowStart;
@@ -414,19 +521,19 @@ function updateTrackPill(): void {
   let text: string;
   let state: string;
   if (mocap?.recorder.active) {
-    text = `recording · ${mocap.recorder.duration.toFixed(1)}s`;
+    text = `rec ${mocap.recorder.duration.toFixed(1)}s`;
     state = "rec";
   } else if (!hasSource) {
-    text = "waiting for a clip";
+    text = "ready";
     state = "idle";
   } else if (cameraStream) {
-    text = tracking.lost ? "step into frame" : `camera · tracking ${Math.round(tracking.quality * 100)}%`;
+    text = tracking.lost ? "no subject" : `live · ${Math.round(tracking.quality * 100)}% · ${Math.round(inferMs)}ms`;
     state = tracking.lost ? "lost" : "live";
   } else if (tracking.lost) {
-    text = "nobody in frame";
+    text = "no subject";
     state = "lost";
   } else {
-    text = `tracking · ${Math.round(tracking.quality * 100)}% · ${detectFps.toFixed(0)} fps`;
+    text = `${Math.round(tracking.quality * 100)}% · ${Math.round(inferMs)}ms`;
     state = "live";
   }
   if (text === lastPill) return;
@@ -578,8 +685,13 @@ async function toggleCamera(): Promise<void> {
     return;
   }
   try {
+    const profile = PERF_PROFILES[perfMode];
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: {
+        facingMode: "user",
+        width: { ideal: profile.camW },
+        height: { ideal: profile.camH },
+      },
       audio: false,
     });
     revokeObjectUrl();
@@ -824,15 +936,23 @@ function updateTakeButtons(): void {
 
 async function exportTake(): Promise<void> {
   if (!mocap || !take) return;
+  const labelEl = glbBtn.querySelector("span") ?? glbBtn;
+  const prevLabel = labelEl.textContent ?? "Animated .glb";
   glbBtn.disabled = true;
+  labelEl.textContent = "Exporting…";
+  setStatus("boot", "preparing .glb export…");
   try {
-    const blob = await exportGlb(mocap.target, take.clip);
+    const blob = await exportGlb(mocap.target, take.clip, (stage) => {
+      labelEl.textContent = stage;
+      setStatus("boot", stage);
+    });
     downloadBlob(blob, timestampedName("glb"));
     setStatus("ok", `exported ${(blob.size / 1024).toFixed(0)} kB · ${take.bones} animated bones`);
   } catch (error) {
     console.error(error);
     setStatus("error", "export failed — " + message(error));
   } finally {
+    labelEl.textContent = prevLabel;
     updateTakeButtons();
   }
 }
@@ -872,7 +992,42 @@ async function toggleVideoExport(format: "webm" | "mp4" = "webm"): Promise<void>
 
 /* --------------------------- visual controls ---------------------- */
 
+function updatePerfUI(): void {
+  const profile = PERF_PROFILES[perfMode];
+  perfModeLabel.textContent = perfIsAuto ? `${profile.label} (auto)` : profile.label;
+  document.querySelectorAll<HTMLButtonElement>("[data-perf]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.perf === perfMode);
+  });
+}
+
+function setPerformanceMode(next: PerformanceMode): void {
+  perfMode = next;
+  perfIsAuto = false;
+  try {
+    localStorage.setItem(PERF_STORAGE_KEY, next);
+  } catch {
+    /* ignore storage errors */
+  }
+  const profile = PERF_PROFILES[next];
+  scene?.setPerformanceMode(next);
+  mocap?.setLowEndSmoothing(profile.lowEndSmooth);
+  if (landmarker) {
+    void landmarker.setOptions({ numPoses: profile.maxPoses }).catch(() => {
+      /* ignore if runtime rejects dynamic update */
+    });
+  }
+  updatePerfUI();
+  setStatus("ok", `performance mode: ${profile.label}`);
+}
+
 function wireLook(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-perf]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const next = button.dataset.perf as PerformanceMode | undefined;
+      if (next === "low" || next === "medium" || next === "high") setPerformanceMode(next);
+    });
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-camera]").forEach((button) => {
     button.addEventListener("click", () => {
       document.querySelectorAll<HTMLButtonElement>("[data-camera]").forEach((other) => {

@@ -103,15 +103,24 @@ export class MotionRecorder {
  * Track names are matched against the exported hierarchy the same way the
  * glTF exporter resolves any animation, so the clip lands on the same bones.
  */
-export async function exportGlb(target: PoseTarget, clip: THREE.AnimationClip): Promise<Blob> {
+export async function exportGlb(
+  target: PoseTarget,
+  clip: THREE.AnimationClip,
+  onProgress?: (stage: string) => void,
+): Promise<Blob> {
+  onProgress?.("preparing rig…");
+  // Yield one paint frame so the button/status spinner renders before heavy serialization.
+  await new Promise<void>((resolve) => setTimeout(resolve, 16));
+
+  onProgress?.("encoding .glb…");
   const exporter = new GLTFExporter();
   const result = await exporter.parseAsync(target.root, {
     binary: true,
     animations: [clip],
     onlyVisible: false,
   });
-  if (!(result instanceof ArrayBuffer)) {
-    throw new Error("exporter did not return a binary glb");
+  if (!(result instanceof ArrayBuffer) || result.byteLength === 0) {
+    throw new Error("exporter did not return a valid binary .glb");
   }
   return new Blob([result], { type: "model/gltf-binary" });
 }

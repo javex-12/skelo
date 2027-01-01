@@ -114,4 +114,16 @@ describe("Mocap", () => {
 
     expect(m.rig.group.position.y).toBeGreaterThan(standingRootY + 0.1);
   });
+
+  it("supports seated half-body mode and low-end smoothing cleanly", () => {
+    const m = new Mocap(stubScene);
+    m.setLowEndSmoothing(true);
+    const seated = standingPerson();
+    for (const idx of [L.LEFT_KNEE, L.RIGHT_KNEE, L.LEFT_ANKLE, L.RIGHT_ANKLE]) {
+      seated[idx] = { ...seated[idx], visibility: 0.1 };
+    }
+    const baseRootY = m.rig.group.position.y;
+    for (let i = 0; i < 20; i++) m.update([seated], 1, 1 / 30);
+    expect(Math.abs(m.rig.group.position.y - baseRootY)).toBeLessThan(0.05);
+  });
 });

@@ -18,15 +18,14 @@ export interface CharacterPreset {
 export const CHARACTER_LIBRARY: CharacterPreset[] = [
   {
     id: "xbot",
-    name: "Xbot Cyber",
-    category: "Sci-Fi",
+    name: "Studio Mannequin",
+    category: "Stylized",
     filename: "Xbot.glb",
     path: "characters/Xbot.glb",
-    badge: "16/16 Rig · Mixamo",
-    description: "Athletic cybernetic android with precision Mixamo skeletal weights and clean motion response.",
-    accent: "#38bdf8",
-    avatar: "XB",
-    featured: true,
+    badge: "16/16 Rig · Mannequin",
+    description: "Plain articulated mannequin. Good for checking joint motion without clothing or texture.",
+    accent: "#e8a48f",
+    avatar: "SM",
   },
   {
     id: "soldier",
@@ -47,7 +46,7 @@ export const CHARACTER_LIBRARY: CharacterPreset[] = [
     path: "characters/Michelle.glb",
     badge: "16/16 Rig · Streetwear",
     description: "Detailed human character in casual urban streetwear with natural posture and proportions.",
-    accent: "#f97316",
+    accent: "#ff5a1f",
     avatar: "MC",
     featured: true,
   },
@@ -57,8 +56,8 @@ export const CHARACTER_LIBRARY: CharacterPreset[] = [
     category: "Stylized",
     filename: "HVGirl.glb",
     path: "characters/HVGirl.glb",
-    badge: "16/16 Rig · Superhero",
-    description: "High-voltage superhero character with stylized armor, power boots, and heroic stance.",
+    badge: "16/16 Rig · Low-poly",
+    description: "Low-poly stylized hero with big eyes and simple shapes. A light, fast model.",
     accent: "#a855f7",
     avatar: "VH",
   },
@@ -69,10 +68,10 @@ export const CHARACTER_LIBRARY: CharacterPreset[] = [
     filename: "RobotExpressive.glb",
     path: "characters/RobotExpressive.glb",
     badge: "16/16 Rig · Mechanical",
-    description: "Animated robotic companion with mechanical joints, antenna, and emotive face display.",
+    description: "Small yellow robot with mechanical joints and a big expressive face.",
     accent: "#10b981",
     avatar: "RX",
   },
 ];
 
-export const DEFAULT_CHARACTER_PRESET = CHARACTER_LIBRARY[2];
+export const DEFAULT_CHARACTER_PRESET = CHARACTER_LIBRARY.find((p) => p.id === "michelle") ?? CHARACTER_LIBRARY[0];

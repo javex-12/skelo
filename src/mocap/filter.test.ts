@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OneEuroFilter } from "./filter";
+import { OneEuroFilter, Vec3Filter } from "./filter";
 
 const DT = 1 / 60;
 
@@ -44,5 +44,14 @@ describe("OneEuroFilter", () => {
     for (let i = 0; i < 100; i++) f.filter(10, DT);
     f.reset();
     expect(f.filter(10, DT)).toBeCloseTo(10, 6);
+  });
+
+  it("resets a Vec3Filter cleanly without derivative spike", () => {
+    const f = new Vec3Filter(1.0, 0.01);
+    const first = f.filter({ x: 50, y: -30, z: 20 }, DT);
+    expect(first).toEqual({ x: 50, y: -30, z: 20 });
+    f.reset();
+    const afterReset = f.filter({ x: -10, y: 12, z: 4 }, DT);
+    expect(afterReset).toEqual({ x: -10, y: 12, z: 4 });
   });
 });

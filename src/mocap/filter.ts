@@ -37,6 +37,10 @@ class LowPass {
     return this.prev;
   }
 
+  get ready(): boolean {
+    return this.hasPrev;
+  }
+
   reset(): void {
     this.hasPrev = false;
     this.prev = 0;
@@ -62,10 +66,12 @@ export class OneEuroFilter {
 
   /** @param dt seconds since the previous sample (must be > 0). */
   filter(value: number, dt: number): number {
-    const dValue = (value - this.xFilter.last) / dt;
-    const edValue = this.dxFilter.filter(dValue, alpha(DERIVATIVE_CUTOFF, dt));
+    const safeDt = Math.max(dt, 1e-4);
+    // Avoid a fake velocity spike on the first sample when last is still 0.
+    const dValue = this.xFilter.ready ? (value - this.xFilter.last) / safeDt : 0;
+    const edValue = this.dxFilter.filter(dValue, alpha(DERIVATIVE_CUTOFF, safeDt));
     const cutoff = this.minCutoff + this.beta * Math.abs(edValue);
-    return this.xFilter.filter(value, alpha(cutoff, dt));
+    return this.xFilter.filter(value, alpha(cutoff, safeDt));
   }
 }
 
@@ -87,6 +93,12 @@ export class Vec3Filter {
       y: this.fy.filter(p.y, dt),
       z: this.fz.filter(p.z, dt),
     };
+  }
+
+  reset(): void {
+    this.fx.reset();
+    this.fy.reset();
+    this.fz.reset();
   }
 }
 
