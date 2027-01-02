@@ -14,7 +14,6 @@ import { dir } from "./mocap/pose";
 import { BONE_SLOTS, SLOTS, type BoneSlot } from "./mocap/skeleton";
 import { CHARACTER_LIBRARY, DEFAULT_CHARACTER_PRESET, type CharacterPreset } from "./mocap/library";
 import "./style.css";
-import "./theme.css";
 
 /* ------------------------------------------------------------------ *
  * Skelo
@@ -358,7 +357,7 @@ const inspect: SkeloHandle = {
     const vector = dir(joints[target[0]], joints[target[1]]);
     return [vector.x, vector.y, vector.z];
   },
-};
+} as SkeloHandle;
 
 type Fileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
 
@@ -643,12 +642,17 @@ function loadFile(file: File): void {
  */
 let sampleLoading = false;
 
-async function loadSample(sampleKey = "workout"): Promise<void> {
+let selectedSample = "workout";
+
+async function loadSample(sampleKey = selectedSample): Promise<void> {
   if (sampleLoading) return;
   sampleLoading = true;
   sampleBtn.disabled = true;
   emptySample.disabled = true;
-  const sample = SAMPLES[sampleKey] ?? SAMPLES.workout;
+  selectedSample = SAMPLES[sampleKey] ? sampleKey : "workout";
+  sampleBtn.setAttribute("data-sample", selectedSample);
+  emptySample.setAttribute("data-sample", selectedSample);
+  const sample = SAMPLES[selectedSample];
   setStatus("boot", `loading ${sample.title}…`);
   try {
     const response = await fetch(sample.url);
@@ -658,7 +662,7 @@ async function loadSample(sampleKey = "workout"): Promise<void> {
     setMode("character");
     setStatus("ok", `${sample.title} · on-device`);
     document.querySelectorAll("[data-sample]").forEach((btn) => {
-      btn.classList.toggle("active", btn.getAttribute("data-sample") === sampleKey);
+      btn.classList.toggle("active", btn.classList.contains("sample-pill") && btn.getAttribute("data-sample") === selectedSample);
     });
   } catch (error) {
     console.error("loadSample failed:", error);
@@ -681,7 +685,10 @@ function returnHome(): void {
   setSourceState("none");
   mocap?.rest();
   setStatus("ok", `model ready · ${activeDelegate} · on-device`);
-  document.querySelectorAll("[data-sample]").forEach((btn) => {
+  selectedSample = "workout";
+  sampleBtn.setAttribute("data-sample", "workout");
+  emptySample.setAttribute("data-sample", "workout");
+  document.querySelectorAll(".sample-pill").forEach((btn) => {
     btn.classList.toggle("active", btn.getAttribute("data-sample") === "workout");
   });
 }
@@ -1065,12 +1072,16 @@ function wireLook(): void {
     mirror = optMirror.checked;
   });
 
-  smooth.addEventListener("input", () => {
+  const syncSmooth = (): void => {
     const value = Number(smooth.value);
-    mocap?.setSmoothing(value / 100);
+    smooth.style.setProperty("--fill", `${value}%`);
     smoothVal.textContent = value < 34 ? "Crisp" : value < 67 ? "Balanced" : "Smooth";
+  };
+  smooth.addEventListener("input", () => {
+    mocap?.setSmoothing(Number(smooth.value) / 100);
+    syncSmooth();
   });
-  smoothVal.textContent = Number(smooth.value) < 34 ? "Crisp" : Number(smooth.value) < 67 ? "Balanced" : "Smooth";
+  syncSmooth();
 
   resetPose.addEventListener("click", () => {
     mocap?.rest();
@@ -1083,7 +1094,6 @@ function wireLook(): void {
 video.addEventListener("loadedmetadata", () => {
   if (!video.videoWidth || !video.videoHeight) return;
   aspect = video.videoWidth / video.videoHeight;
-  stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
   overlay.width = video.videoWidth;
   overlay.height = video.videoHeight;
   clearOverlay();
@@ -1228,8 +1238,7 @@ new ResizeObserver(() => {
 }).observe(stage);
 
 sampleBtn.addEventListener("click", () => {
-  const key = sampleBtn.getAttribute("data-sample") || "workout";
-  void loadSample(key);
+  void loadSample(selectedSample);
 });
 emptySample.addEventListener("click", () => {
   const key = emptySample.getAttribute("data-sample") || "workout";
@@ -1239,8 +1248,7 @@ emptySample.addEventListener("click", () => {
 document.addEventListener("click", (e) => {
   const target = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-sample]");
   if (target && target !== sampleBtn && target !== emptySample) {
-    const key = target.getAttribute("data-sample") || "workout";
-    void loadSample(key);
+    void loadSample(target.getAttribute("data-sample") || "workout");
   }
 });
 

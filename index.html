@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
-    <title>Skelo · Motion Capture Lab</title>
+    <title>Skelo · Motion Capture Studio</title>
     <meta
       name="description"
       content="Skelo copies the motion in a video onto a 3D character, on your device. No upload, no account, no GPU."
     />
-    <meta name="theme-color" content="#f3efe6" />
+    <meta name="theme-color" content="#0b0c0e" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="alternate icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
@@ -34,9 +34,8 @@
   </head>
   <body>
     <div class="app" data-source="none" data-mode="character">
-      <!-- Top Navigation Bar -->
       <header class="topbar">
-        <div class="brand" id="brandLogo" role="button" tabindex="0" title="Return to home screen">
+        <div class="brand" id="brandLogo" role="button" tabindex="0" title="Back to the start screen">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="16" cy="6.5" r="3" fill="currentColor" stroke="none" />
@@ -47,366 +46,332 @@
             </svg>
           </span>
           <span class="brand-wordmark">skelo</span>
-          <span class="brand-tag">motion capture lab</span>
+          <span class="brand-tag">motion capture</span>
         </div>
 
-      <div class="topright">
-        <div class="status" id="status" data-state="boot" role="status" aria-live="polite">
-          <span class="dot" aria-hidden="true"></span>
-          <span id="statusText">loading model…</span>
+        <div class="topright">
+          <p class="install-hint" id="installHint" hidden></p>
+          <div class="status" id="status" data-state="boot" role="status" aria-live="polite">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="statusText">loading model…</span>
+          </div>
+          <button type="button" class="btn small ghost" id="openLibraryTopBtn">
+            <span>Characters</span>
+          </button>
+          <button type="button" class="btn small ghost" id="installBtn" hidden>
+            <span>Install app</span>
+          </button>
         </div>
+      </header>
 
-        <button type="button" class="btn small ghost" id="openLibraryTopBtn">
-          <span>Characters</span>
-        </button>
+      <main class="workspace">
+        <section class="stage-wrap">
+          <div class="stage mode-3d" id="stage" data-source="none">
+            <video id="video" playsinline muted loop></video>
+            <canvas id="overlay"></canvas>
+            <canvas id="scene3d"></canvas>
 
-        <button type="button" class="btn small ghost" id="installBtn" hidden>
-          <span>Install</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Main Workspace -->
-    <main class="workspace">
-      <section class="stage-wrap">
-        <div class="stage mode-3d" id="stage" data-source="none">
-          <video id="video" playsinline muted loop></video>
-          <canvas id="overlay"></canvas>
-          <canvas id="scene3d"></canvas>
-
-          <!-- Floating Stage Top Header -->
-          <div class="stage-top">
-            <div class="viewswitch" role="group" aria-label="View Mode">
-              <button type="button" class="seg" id="viewTrace">Video</button>
-              <button type="button" class="seg" id="viewSplit">Split</button>
-              <button type="button" class="seg active" id="viewChar">3D</button>
-            </div>
-
-            <!-- Single compact telemetry readout -->
-            <div class="stage-top-right">
-              <div class="perf-pill" id="perfBadge" title="Render FPS">
-                <span id="perfFps">— fps</span>
+            <div class="stage-top">
+              <div class="viewswitch" role="group" aria-label="View mode">
+                <button type="button" class="seg" id="viewTrace">Video</button>
+                <button type="button" class="seg" id="viewSplit">Split</button>
+                <button type="button" class="seg active" id="viewChar">3D</button>
               </div>
-              <div class="track" id="trackPill" data-state="idle">
-                <span class="track-radar" aria-hidden="true">
-                  <span class="track-pulse"></span>
-                  <span class="dot"></span>
-                </span>
-                <span id="trackText">ready</span>
+              <div class="stage-top-right">
+                <div class="perf-pill" id="perfBadge" title="Render speed">
+                  <span id="perfFps">— fps</span>
+                </div>
+                <div class="track" id="trackPill" data-state="idle">
+                  <span class="track-dot" aria-hidden="true"></span>
+                  <span id="trackText">ready</span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <!-- Hidden legacy stat hooks so main.ts doesn't allocate detached nodes -->
-          <div hidden>
-            <span id="statFps">0</span>
-            <span id="statInfer">—</span>
-            <span id="statTracked">0</span>
-            <span id="statTake">—</span>
-            <span id="statPoses">0</span>
-            <span id="statQuality">—</span>
-          </div>
+            <!-- Hidden stat hooks read by main.ts -->
+            <div hidden>
+              <span id="statFps">0</span>
+              <span id="statInfer">—</span>
+              <span id="statTracked">0</span>
+              <span id="statTake">—</span>
+              <span id="statPoses">0</span>
+              <span id="statQuality">—</span>
+            </div>
 
-          <!-- Empty State Overlay -->
-          <div class="empty" id="empty">
-            <div class="empty-card">
-              <span class="empty-eyebrow">On-device · no GPU needed</span>
-              <h1>Copy any move<br />onto your character.</h1>
-              <p>
-                Drop in a video. Skelo finds the body, fits a true 3D pose to the 2D joints, and moves the
-                character with it. Nothing leaves this browser.
-              </p>
-              <div class="empty-actions">
-                <button type="button" class="btn primary" id="emptySample" data-sample="workout">
-                  Play sample
-                </button>
-                <button type="button" class="btn glass" id="emptyPick">
-                  Upload video
-                </button>
-                <button type="button" class="btn glass" id="emptyCam">
-                  Live camera
-                </button>
-              </div>
-              <div class="sample-strip">
-                <span class="sample-strip-label">Samples</span>
-                <div class="sample-pills">
+            <!-- Start screen -->
+            <div class="empty" id="empty">
+              <div class="empty-card">
+                <span class="empty-eyebrow">On-device · no GPU needed</span>
+                <h1>Copy any move<br />onto your character.</h1>
+                <p>
+                  Drop in a video. Skelo finds the body, fits a 3D pose to the 2D joints, and moves the
+                  character with it. Nothing leaves this browser.
+                </p>
+                <div class="empty-actions">
+                  <button type="button" class="btn primary" id="emptySample" data-sample="workout">Play sample</button>
+                  <button type="button" class="btn" id="emptyPick">Upload video</button>
+                  <button type="button" class="btn" id="emptyCam">Live camera</button>
+                </div>
+                <div class="sample-strip">
+                  <span class="sample-strip-label">Samples</span>
                   <button type="button" class="sample-pill active" data-sample="workout">Workout</button>
                   <button type="button" class="sample-pill" data-sample="squat">Squats</button>
                 </div>
               </div>
             </div>
-          </div>
 
-          <!-- Floating Modern Transport Dock (Straight Progress Bar) -->
-          <div class="transport" id="transport">
-            <button type="button" class="icon-btn play-pause-btn" id="playBtn" title="Play / pause"
-              aria-label="Play or pause">
-              <span id="playIcon"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-                  <polygon points="6 4 20 12 6 20 6 4" />
-                </svg></span>
-            </button>
-            <div class="waveform-scrub progress-scrub" id="waveformScrub">
-              <span class="scrub-fill" id="scrubFill"></span>
-              <input type="range" id="scrub" min="0" max="1000" value="0" step="1" aria-label="Seek timeline" />
-              <span class="scrub-hint">Load a clip to start</span>
+            <!-- Transport -->
+            <div class="transport" id="transport">
+              <button type="button" class="icon-btn play-btn" id="playBtn" title="Play / pause" aria-label="Play or pause">
+                <span id="playIcon">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                </span>
+              </button>
+              <div class="scrub-wrap" id="waveformScrub">
+                <span class="scrub-fill" id="scrubFill"></span>
+                <input type="range" id="scrub" min="0" max="1000" value="0" step="1" aria-label="Seek timeline" />
+              </div>
+              <span class="time" id="timeText">0:00 / 0:00</span>
+              <button type="button" class="icon-btn" id="loopBtn" title="Loop clip" aria-pressed="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M17 1l4 4-4 4" />
+                  <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                  <path d="M7 23l-4-4 4-4" />
+                  <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                </svg>
+              </button>
+              <button type="button" class="speed-btn" id="speedVal" title="Playback speed">1×</button>
+              <input type="range" id="speed" min="0.25" max="2" step="0.25" value="1" hidden />
+              <button type="button" class="rec-btn" id="recBtn" disabled>
+                <span class="rec-dot" aria-hidden="true"></span>
+                <span>Record take</span>
+              </button>
             </div>
-            <span class="time" id="timeText">0:00 / 0:00</span>
-            <button type="button" class="icon-btn" id="loopBtn" title="Loop clip" aria-pressed="true">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                <path d="M17 1l4 4-4 4" />
-                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                <path d="M7 23l-4-4 4-4" />
-                <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-              </svg>
-            </button>
-            <button type="button" class="speed-toggle-btn" id="speedVal" title="Playback speed">Speed 1x</button>
-            <input type="range" id="speed" min="0.25" max="2" step="0.25" value="1" hidden />
-            <button type="button" class="rec-btn" id="recBtn" disabled>
+
+            <div class="recbadge" id="recBadge" hidden>
               <span class="rec-dot" aria-hidden="true"></span>
-              <span>Record take</span>
-            </button>
+              <span id="recBadgeText">recording · 0.0s</span>
+            </div>
           </div>
+        </section>
 
-          <!-- Floating Recording HUD -->
-          <div class="recbadge" id="recBadge" hidden>
-            <span class="recdot" aria-hidden="true"></span>
-            <span id="recBadgeText">recording · 0.0s</span>
-          </div>
-        </div>
-
-        <div class="stagefoot">
-          <p class="privacy">100% on-device. Video and motion data never leave this browser.</p>
-          <p class="privacy install-hint" id="installHint" hidden></p>
-        </div>
-      </section>
-
-      <!-- Inspector Sidebar -->
-      <aside class="inspector">
-        <!-- Card 1: Video Source -->
-        <section class="card" id="sourceCard">
-          <div class="card-head">
-            <h2>Source</h2>
-            <button type="button" class="btn small ghost" id="returnHomeBtn" title="Return to home screen">Reset</button>
-          </div>
-
-          <div class="sample-picker">
+        <aside class="inspector">
+          <!-- Clip -->
+          <section class="card" id="sourceCard">
+            <div class="card-head">
+              <h2>Clip</h2>
+              <button type="button" class="btn small ghost" id="returnHomeBtn" title="Back to the start screen">Close clip</button>
+            </div>
             <div class="sample-pills-row">
               <button type="button" class="sample-pill active" data-sample="workout">Workout</button>
               <button type="button" class="sample-pill" data-sample="squat">Squats</button>
             </div>
-          </div>
+            <div class="source-actions">
+              <button type="button" class="btn primary" id="sampleBtn" data-sample="workout" disabled>
+                <span>Play sample</span>
+              </button>
+              <label class="file icon-file" title="Upload a video">
+                <input type="file" id="file" accept="video/*" disabled />
+                <span>Upload</span>
+              </label>
+              <button type="button" class="btn" id="cam" disabled title="Use your camera">Camera</button>
+            </div>
+          </section>
 
-          <button type="button" class="btn block primary" id="sampleBtn" disabled>
-            <span>Play sample</span>
-          </button>
-          <div class="two-up">
-            <label class="file">
-              <input type="file" id="file" accept="video/*" disabled />
-              <span>Upload</span>
-            </label>
-            <button type="button" class="btn" id="cam" disabled>
-              <span>Camera</span>
-            </button>
-          </div>
-        </section>
+          <!-- Character -->
+          <section class="card" id="charCard">
+            <div class="card-head">
+              <h2>Character</h2>
+              <button type="button" class="btn small ghost" id="charReset" hidden>Default</button>
+            </div>
+            <div class="charbox" id="charInfo" data-state="loaded">
+              <span class="avatar" id="charAvatar" aria-hidden="true">MC</span>
+              <span class="charmeta">
+                <span class="charname" id="charName">Michelle</span>
+                <span class="chardetail" id="charDetail">16/16 bones · Mixamo rig · 1.67 m</span>
+              </span>
+            </div>
+            <div class="two-up">
+              <button type="button" class="btn" id="openLibraryBtn">Library</button>
+              <label class="file">
+                <input type="file" id="charFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
+                <span>Load .glb</span>
+              </label>
+            </div>
+          </section>
 
-        <!-- Card 2: 3D Character & Library -->
-        <section class="card" id="charCard">
-          <div class="card-head">
-            <h2>Character</h2>
-          </div>
+          <!-- Camera and stage look -->
+          <section class="card" id="cameraCard">
+            <div class="card-head">
+              <h2>View</h2>
+            </div>
+            <div class="camera-tiles">
+              <button type="button" class="tile active" data-camera="front" title="Front">Front</button>
+              <button type="button" class="tile" data-camera="three-quarter" title="Three-quarter">3/4</button>
+              <button type="button" class="tile" data-camera="side" title="Profile">Side</button>
+              <button type="button" class="tile" data-camera="top" title="Top">Top</button>
+              <button type="button" class="tile" data-camera="wide" title="Wide">Wide</button>
+              <button type="button" class="tile" id="orbitBtn" aria-pressed="false" title="Slow orbit">Orbit</button>
+            </div>
+            <div class="stage-row">
+              <div class="swatches" data-group="theme">
+                <button type="button" class="swatch active" data-theme="studio" title="Studio navy" aria-label="Studio navy">
+                  <span class="swatch-color studio"></span>
+                </button>
+                <button type="button" class="swatch" data-theme="grid" title="Teal grid" aria-label="Teal grid">
+                  <span class="swatch-color grid"></span>
+                </button>
+                <button type="button" class="swatch" data-theme="night" title="Midnight" aria-label="Midnight">
+                  <span class="swatch-color night"></span>
+                </button>
+                <button type="button" class="swatch" data-theme="paper" title="White" aria-label="White">
+                  <span class="swatch-color paper"></span>
+                </button>
+              </div>
+              <label class="row compact">
+                <span>Grid</span>
+                <input type="checkbox" class="switch" id="optFloor" checked />
+              </label>
+              <label class="row compact">
+                <span>Mirror</span>
+                <input type="checkbox" class="switch" id="optMirror" />
+              </label>
+            </div>
+          </section>
 
-          <div class="charbox" id="charInfo" data-state="loaded">
-            <span class="avatar" id="charAvatar" aria-hidden="true">MC</span>
-            <span class="charmeta">
-              <span class="charname" id="charName">Michelle</span>
-              <span class="chardetail" id="charDetail">16/16 bones · Mixamo · 1.67 m</span>
-            </span>
-          </div>
-
-          <button type="button" class="btn block glass" id="openLibraryBtn">
-            <span>Browse library</span>
-          </button>
-
-          <div class="two-up">
-            <label class="file">
-              <input type="file" id="charFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
-              <span>Load .glb</span>
-            </label>
-            <button type="button" class="btn" id="charReset" hidden>Default</button>
-          </div>
-        </section>
-
-        <!-- Card 3: Camera Presets -->
-        <section class="card" id="cameraCard">
-          <div class="card-head">
-            <h2>Camera</h2>
-          </div>
-          <div class="camera-tiles">
-            <button type="button" class="tile active" data-camera="front">Front</button>
-            <button type="button" class="tile" data-camera="three-quarter">3/4</button>
-            <button type="button" class="tile" data-camera="side">Profile</button>
-            <button type="button" class="tile" data-camera="top">Top</button>
-            <button type="button" class="tile" data-camera="wide">Wide</button>
-            <button type="button" class="tile" id="orbitBtn" aria-pressed="false">Orbit</button>
-          </div>
-        </section>
-
-        <!-- Card 4: Stage Environment & Lighting -->
-        <section class="card" id="stageCard">
-          <div class="card-head">
-            <h2>Stage</h2>
-          </div>
-          <div class="swatches" data-group="theme">
-            <button type="button" class="swatch-btn active" data-theme="studio" title="Studio Navy">
-              <span class="swatch-ring"><span class="swatch-color studio"></span></span>
-            </button>
-            <button type="button" class="swatch-btn" data-theme="grid" title="Cyber Teal">
-              <span class="swatch-ring"><span class="swatch-color grid"></span></span>
-            </button>
-            <button type="button" class="swatch-btn" data-theme="night" title="Midnight Obsidian">
-              <span class="swatch-ring"><span class="swatch-color night"></span></span>
-            </button>
-            <button type="button" class="swatch-btn" data-theme="paper" title="Minimal White">
-              <span class="swatch-ring"><span class="swatch-color paper"></span></span>
-            </button>
-          </div>
-          <label class="row">
-            <span>Show floor and grid</span>
-            <input type="checkbox" class="switch" id="optFloor" checked />
-          </label>
-          <label class="row">
-            <span>Mirror motion</span>
-            <input type="checkbox" class="switch" id="optMirror" />
-          </label>
-        </section>
-
-        <!-- Card 5: Motion Tracking & Smoothing -->
-        <section class="card" id="motionCard">
-          <div class="card-head">
-            <h2>Motion</h2>
-          </div>
-          <div class="perf-control">
-            <div class="slider-head">
-              <span>Performance mode</span>
-              <b id="perfModeLabel">Low (auto)</b>
+          <!-- Tracking -->
+          <section class="card" id="motionCard">
+            <div class="card-head">
+              <h2>Tracking</h2>
+              <span class="card-note" id="perfModeLabel">Low (auto)</span>
             </div>
             <div class="perf-switch" role="group" aria-label="Performance mode">
               <button type="button" class="perf-seg" data-perf="low">Low</button>
-              <button type="button" class="perf-seg" data-perf="medium">Med</button>
+              <button type="button" class="perf-seg" data-perf="medium">Medium</button>
               <button type="button" class="perf-seg" data-perf="high">High</button>
             </div>
-          </div>
-          <div class="slider">
-            <div class="slider-head">
-              <span>Joint smoothing</span>
-              <b id="smoothVal">Balanced</b>
+            <div class="slider">
+              <div class="slider-head">
+                <span>Smoothing</span>
+                <b id="smoothVal">Balanced</b>
+              </div>
+              <input type="range" id="smooth" min="0" max="100" step="1" value="50" />
             </div>
-            <input type="range" id="smooth" min="0" max="100" step="1" value="50" />
-          </div>
-          <label class="row">
-            <span>Lock onto main subject</span>
-            <input type="checkbox" class="switch" id="optLock" checked />
-          </label>
-          <label class="row">
-            <span>Facial features tracking</span>
-            <input type="checkbox" class="switch" id="optFaceMotion" />
-          </label>
-          <button type="button" class="btn block ghost pill-btn" id="resetPose">
-            <span>Reset to T-pose</span>
-          </button>
-        </section>
-
-        <!-- Card 6: Video Overlay Trace -->
-        <section class="card" id="overlayCard">
-          <div class="card-head">
-            <h2>Video overlay trace</h2>
-          </div>
-          <label class="row">
-            <span>Skeleton bones</span>
-            <input type="checkbox" class="switch" id="optSkeleton" checked />
-          </label>
-          <label class="row">
-            <span>Joint points (33)</span>
-            <input type="checkbox" class="switch" id="optPoints" checked />
-          </label>
-          <label class="row">
-            <span>Facial features</span>
-            <input type="checkbox" class="switch" id="optFace" />
-          </label>
-        </section>
-
-        <!-- Card 7: Export Motion -->
-        <section class="card export-card" id="takeCard">
-          <div class="card-head">
-            <h2>Export motion</h2>
-          </div>
-          <div class="three-up export-buttons-grid">
-            <button type="button" class="btn primary pill-btn export-glb-btn" id="glbBtn" disabled>
-              <span>Animated .glb</span>
-            </button>
-            <button type="button" class="btn glass pill-btn export-webm-btn" id="vidBtn" disabled>
-              <span>Video .webm</span>
-            </button>
-            <button type="button" class="btn glass pill-btn export-mp4-btn" id="mp4Btn" disabled title="Export as MP4 video">
-              <span>Video .mp4</span>
-            </button>
-          </div>
-          <p class="hint" id="takeNote">
-            Record a take, then export. The .glb opens already animated in Blender, Unity or Unreal.
-          </p>
-        </section>
-      </aside>
-    </main>
-
-    <!-- 3D Character Library Modal -->
-    <dialog id="charLibraryModal" class="library-modal">
-      <div class="modal-inner">
-        <div class="modal-header">
-          <div class="modal-title-group">
-            <span class="modal-badge">Curated Real Rigged Models</span>
-            <h2>3D Character Library</h2>
-            <p>Choose from professionally rigged characters with clean joint skinning and natural bone deformation.</p>
-          </div>
-          <button type="button" class="modal-close-btn" id="closeLibraryBtn" aria-label="Close modal">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-              stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-
-        <!-- Category Filter Tabs -->
-        <div class="modal-filter-bar">
-          <button type="button" class="category-tab active" data-category-filter="all">All Characters (5)</button>
-          <button type="button" class="category-tab" data-category-filter="Sci-Fi">Sci-Fi (1)</button>
-          <button type="button" class="category-tab" data-category-filter="Realistic">Realistic (2)</button>
-          <button type="button" class="category-tab" data-category-filter="Stylized">Stylized (2)</button>
-        </div>
-
-        <!-- Character Cards Grid -->
-        <div class="library-grid" id="libraryCardsGrid">
-          <!-- Rendered dynamically by main.ts -->
-        </div>
-
-        <!-- Custom Model Import Dropzone -->
-        <div class="modal-footer">
-          <div class="custom-import-banner">
-            <div class="custom-import-info">
-              <h4>Have your own 3D model?</h4>
-              <p>Drop any humanoid .glb rigged in Mixamo, Ready Player Me, or Blender directly onto the stage.</p>
+            <div class="switch-row spread">
+              <label class="row compact">
+                <span>Lock subject</span>
+                <input type="checkbox" class="switch" id="optLock" checked />
+              </label>
+              <label class="row compact">
+                <span>Face</span>
+                <input type="checkbox" class="switch" id="optFaceMotion" />
+              </label>
+              <button type="button" class="btn small ghost reset-pose" id="resetPose" title="Put the character back in its rest pose">
+                <span>Reset pose</span>
+              </button>
             </div>
-            <label class="file custom-file-trigger">
-              <input type="file" id="modalCharFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
-              <span>Upload Custom .glb</span>
-            </label>
+          </section>
+
+          <!-- Video overlay -->
+          <section class="card" id="overlayCard" hidden>
+            <div class="card-head">
+              <h2>Video overlay</h2>
+            </div>
+            <div class="switch-row spread">
+              <label class="row compact">
+                <span>Bones</span>
+                <input type="checkbox" class="switch" id="optSkeleton" checked />
+              </label>
+              <label class="row compact">
+                <span>Joints</span>
+                <input type="checkbox" class="switch" id="optPoints" checked />
+              </label>
+              <label class="row compact">
+                <span>Face</span>
+                <input type="checkbox" class="switch" id="optFace" />
+              </label>
+            </div>
+          </section>
+
+          <!-- Export -->
+          <section class="card export-card" id="takeCard">
+            <div class="card-head">
+              <h2>Export</h2>
+            </div>
+            <div class="export-buttons-grid">
+              <button type="button" class="btn primary export-glb-btn" id="glbBtn" disabled>
+                <span>.glb</span>
+              </button>
+              <button type="button" class="btn export-webm-btn" id="vidBtn" disabled>
+                <span>.webm</span>
+              </button>
+              <button type="button" class="btn export-mp4-btn" id="mp4Btn" disabled title="Export as MP4 video">
+                <span>.mp4</span>
+              </button>
+            </div>
+            <p class="hint" id="takeNote">
+              Record a take, then export it as an animated .glb that opens in Blender, Unity or Unreal.
+            </p>
+          </section>
+
+          <!-- Start-screen primer -->
+          <section class="card" id="hintCard">
+            <div class="card-head">
+              <h2>How it works</h2>
+            </div>
+            <ol class="steps">
+              <li><b>Pick a clip.</b> Use a sample, upload a video, or turn on your camera.</li>
+              <li><b>Skelo tracks the body.</b> It finds 33 points in each frame and fits a 3D pose to them.</li>
+              <li><b>Your character copies it.</b> Record a take to export an animated .glb or a video.</li>
+            </ol>
+            <p class="hint">Everything runs in this browser tab. No upload, no account, no GPU.</p>
+          </section>
+        </aside>
+      </main>
+
+      <!-- Character library -->
+      <dialog id="charLibraryModal" class="library-modal">
+        <div class="modal-inner">
+          <div class="modal-header">
+            <div class="modal-title-group">
+              <span class="modal-badge">Rigged models</span>
+              <h2>Character library</h2>
+              <p>Pick a rigged humanoid. Every model is checked for its skeleton before it is shown here.</p>
+            </div>
+            <button type="button" class="modal-close-btn" id="closeLibraryBtn" aria-label="Close">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="modal-filter-bar">
+            <button type="button" class="category-tab active" data-category-filter="all">All (5)</button>
+            <button type="button" class="category-tab" data-category-filter="Sci-Fi">Sci-Fi (1)</button>
+            <button type="button" class="category-tab" data-category-filter="Realistic">Realistic (2)</button>
+            <button type="button" class="category-tab" data-category-filter="Stylized">Stylized (2)</button>
+          </div>
+
+          <div class="library-grid" id="libraryCardsGrid"></div>
+
+          <div class="modal-footer">
+            <div class="custom-import-banner">
+              <div class="custom-import-info">
+                <h4>Have your own 3D model?</h4>
+                <p>Drop a humanoid .glb rigged in Mixamo, Ready Player Me or Blender onto the stage.</p>
+              </div>
+              <label class="file custom-file-trigger">
+                <input type="file" id="modalCharFile" accept=".glb,.gltf,model/gltf-binary,model/gltf+json" />
+                <span>Upload .glb</span>
+              </label>
+            </div>
           </div>
         </div>
-      </div>
-    </dialog>
-  </div>
-  <script type="module" src="/src/main.ts"></script>
-</body>
-
+      </dialog>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>

@@ -84,6 +84,8 @@ export class Retargeter {
   private readonly orientation: THREE.Quaternion;
   /** Last aim delta per bone, so a limb passing straight overhead keeps one twist. */
   private readonly prevDelta: Partial<Record<BoneSlot, THREE.Quaternion>> = {};
+  /** Smoothed torso orientation of the previous frame. */
+  private prevTorso: THREE.Quaternion | null = null;
 
   constructor(input: RetargetInput) {
     if (!input.bones.hips) throw new Error("retargeting needs a hips bone");
@@ -206,6 +208,7 @@ export class Retargeter {
       this.bones[slot].quaternion.copy(this.localQuat[slot]);
       delete this.prevDelta[slot];
     }
+    this.prevTorso = null;
   }
 
   applyPose(joints: Joints, visibility?: JointVisibility): void {
@@ -222,6 +225,10 @@ export class Retargeter {
     // When sitting down, hips may be below desk level; derive torso orientation from shoulders
     const rawTorso = hipsReliable ? torsoQuat(joints) : torsoQuatFromShoulders(joints);
     const torso = qRootInv.clone().multiply(rawTorso).multiply(this.orientation);
+    // A light low-pass keeps the shoulders from breathing in and out with the
+    // depth noise, without adding visible lag to a real turn.
+    if (this.prevTorso) torso.slerp(this.prevTorso, TORSO_SMOOTH);
+    this.prevTorso = torso.clone();
 
     if (hipsReliable) {
       const hipsDesired = torso.multiply(this.bindWorldQuat.hips);
@@ -471,16 +478,54 @@ function computeHingeHint(
 }
 
 /**
- * Torso frame from the fitted skeleton: the shoulder axis gives left/right, the
- * hips-to-chest line gives up. Both are now true 3D directions from the 2D fit,
- * so a turned body turns the character with it.
+ * How much narrower than the body model a shoulder or hip line may look before
+ * it counts as a real turn. Raising the arms forward, clasping the hands or
+ * hunching in a squat pulls the 2D shoulder points inward by about a quarter,
+ * which monocular depth turns into a phantom 40° body yaw. A genuine profile
+ * turn shrinks the line to a fraction of its width, far past this tolerance.
+ */
+const SPAN_TOLERANCE = 1.3;
+
+/** Frame-to-frame blend for the torso orientation (1 = no smoothing). */
+const TORSO_SMOOTH = 0.55;
+
+/**
+ * Yaw of a left–right joint axis that survives the width tolerance: only the
+ * shortening that cannot be explained by landmarks a little too narrow is
+ * believed. Returns null when the axis has no sideways component at all.
+ */
+function trustedYaw(axis: THREE.Vector3): number | null {
+  if (Math.hypot(axis.x, axis.z) < 1e-4) return null;
+  const raw = Math.atan2(-axis.z, axis.x);
+  const narrowed = Math.min(1, Math.abs(Math.cos(raw)) * SPAN_TOLERANCE);
+  const yaw = Math.acos(narrowed);
+  return raw < 0 ? -yaw : yaw;
+}
+
+/**
+ * Torso frame from the fitted skeleton: the shoulder and hip lines give the
+ * heading (within the tolerance above), the shoulder line's tilt in the picture
+ * gives the roll, and the hips-to-chest line gives up. So a turned body turns
+ * the character with it, while a frontal body stays frontal even when the arms
+ * are held in front.
  */
 function torsoQuat(joints: Joints): THREE.Quaternion {
   const shX = toVector(joints.shoulderLeft).sub(toVector(joints.shoulderRight));
   const hipX = toVector(joints.hipLeft).sub(toVector(joints.hipRight));
   const xRaw = shX.lengthSq() > 1e-6 ? shX : hipX;
-  const x = xRaw.clone().normalize();
-  if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
+  if (xRaw.lengthSq() < 1e-8) {
+    return new THREE.Quaternion();
+  }
+  const roll = Math.atan2(xRaw.y, Math.hypot(xRaw.x, xRaw.z));
+  const yawSh = trustedYaw(shX);
+  const yawHip = trustedYaw(hipX);
+  const yaw =
+    yawSh !== null && yawHip !== null ? yawSh * 0.65 + yawHip * 0.35 : (yawSh ?? yawHip ?? 0);
+  const x = new THREE.Vector3(
+    Math.cos(yaw) * Math.cos(roll),
+    Math.sin(roll),
+    -Math.sin(yaw) * Math.cos(roll),
+  );
 
   const yApprox = aimedDirection(toVector(joints.hips), toVector(joints.chest));
   const z = new THREE.Vector3().crossVectors(x, yApprox);
@@ -492,8 +537,14 @@ function torsoQuat(joints: Joints): THREE.Quaternion {
 
 function torsoQuatFromShoulders(joints: Joints): THREE.Quaternion {
   const shX = toVector(joints.shoulderLeft).sub(toVector(joints.shoulderRight));
-  const x = shX.clone().normalize();
-  if (x.lengthSq() < 1e-4) x.set(1, 0, 0);
+  if (shX.lengthSq() < 1e-8) return new THREE.Quaternion();
+  const roll = Math.atan2(shX.y, Math.hypot(shX.x, shX.z));
+  const yaw = trustedYaw(shX) ?? 0;
+  const x = new THREE.Vector3(
+    Math.cos(yaw) * Math.cos(roll),
+    Math.sin(roll),
+    -Math.sin(yaw) * Math.cos(roll),
+  );
   const z = new THREE.Vector3().crossVectors(x, new THREE.Vector3(0, 1, 0));
   if (z.lengthSq() < 1e-8) z.set(0, 0, 1);
   z.normalize();

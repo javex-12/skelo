@@ -56,7 +56,7 @@ The build output in `dist/` is static and can be hosted on any static host.
 1. **Pick a source.** Choose a sample clip, upload a video, or turn on the live camera. A single person in the frame works best.
 2. **Pick a character.** Open **Characters** to choose a bundled rig, or load your own `.glb`.
 3. **Choose a view.** **Video** shows the detected skeleton over the video. **Split** shows the video and the character together. **3D** shows only the stage.
-4. **Tune if needed.** Use the right panel for camera angle, stage theme, floor/grid, mirroring, joint smoothing, performance mode and overlay options.
+4. **Tune if needed.** Use the right panel for camera angle, stage theme, grid and mirror, smoothing, performance mode and overlay options.
 5. **Record and export.** Press **Record take**, play the clip, press it again, then export an animated `.glb` or a video.
 
 **Tips**
@@ -100,9 +100,11 @@ This is why a turned body gets a true 3D rotation: a shoulder line that looks sh
 
 The torso frame is built from the fitted shoulder axis and the hips-to-chest line. The head follows the ear midpoint, not the nose, so the head does not tip forward.
 
+One monocular trap gets special care: when the arms come forward (squat, reach, clasped hands), the 2D shoulder points pull inward and the fit reads that as a large body turn. Skelo only believes the part of a turn that the body width cannot explain, and smooths the torso a little from frame to frame. A frontal person stays frontal; a real profile turn still turns the character.
+
 ### Other parts
 
-- **Smoothing:** a One Euro filter on the 2D points, plus depth smoothing in the fitter. The **Joint smoothing** slider changes the filter response.
+- **Smoothing:** a One Euro filter on the 2D points, depth smoothing in the fitter, and a light low-pass on the torso. The **Smoothing** slider changes the filter response.
 - **Retargeting:** every bone is aimed along its 3D joint direction, relative to the character's own bind pose. Hinges get a roll hint when a limb is bent. A straight limb keeps its previous roll to avoid spinning.
 - **Idle pose:** a relaxed standing pose, so characters wait naturally instead of showing a T-pose.
 - **Export:** recorded takes store bone rotations and root motion as an `AnimationClip`. The `.glb` export embeds that clip in the character model.
@@ -114,8 +116,7 @@ The torso frame is built from the fitted shoulder axis and the hips-to-chest lin
 ```
 index.html              app shell and panels
 src/main.ts             app start-up, detection loop, UI wiring
-src/style.css           base layout styles
-src/theme.css           visual theme (colours, type, components)
+src/style.css           layout and dark studio theme (one stylesheet)
 src/draw.ts             2D skeleton overlay on the video
 src/mocap/
   landmarks.ts          MediaPipe landmark indices
